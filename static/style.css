@@ -2292,17 +2292,47 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
   .state-chart-wrap { padding: 8px 8px 6px; }
   .state-chart-readout { font-size: 11px; gap: 6px; }
   .state-chart-readout .ro-live { gap: 6px; font-size: 11px; }
-  .matrix { font-size: 10.5px; }
-  .matrix th, .matrix td { padding: 5px 1.5px; }
-  .matrix th { font-size: 9.5px; }
-  .matrix th:first-child, .matrix td:first-child {
-    max-width: 78px;
+  .table-wrap { -webkit-overflow-scrolling: touch; }
+  .matrix {
+    width: max-content;
+    min-width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 12px;
+  }
+  .matrix th, .matrix td { padding: 8px 5px; }
+  .matrix th { font-size: 11px; white-space: nowrap; }
+  .matrix thead th:first-child,
+  .matrix tbody tr:not(.matrix-cf-row) td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--surface);
+    min-width: 112px;
+    max-width: 138px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    padding-right: 4px;
+    padding-right: 10px;
+    box-shadow: 4px 0 10px -6px rgba(0, 0, 0, 0.16);
   }
-  .cell-val { min-width: 22px; padding: 2px 2px; font-size: 10px; }
+  .matrix tbody tr.matrix-habit-row:hover td:first-child,
+  .matrix tbody tr.matrix-habit-row.is-selected td:first-child {
+    background: var(--bg);
+  }
+  .matrix-cf-row td { padding: 0 0 10px 0; }
+  .matrix-cf-box {
+    position: sticky;
+    left: 0;
+    width: calc(100vw - 56px);
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .matrix-fold-bar {
+    position: sticky;
+    left: 0;
+  }
+  .cell-val { min-width: 38px; padding: 3px 6px; font-size: 12px; }
   .spark24, .spark-markers { gap: 1.5px; }
   .panel-head { flex-wrap: wrap; gap: 8px; }
   .row-2, .row-3 { grid-template-columns: 1fr; }

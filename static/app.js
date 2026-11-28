@@ -422,7 +422,10 @@ function setTab(tab, opts = {}) {
     if (prePop) populateHabitForm(opts.editId, { instant: true });
     loadSetup(opts.editId || null, { skipScroll: prePop });
   }
-  if (tab === "analysis") loadAnalysis();
+  if (tab === "analysis") {
+    loadAnalysis();
+    requestAnimationFrame(() => scrollWeekMatrixToLatest($("#week-matrix")));
+  }
 }
 
 function formatDayHeadline(iso) {
@@ -4676,7 +4679,19 @@ function renderStateCurveSection(curves, timelineMeta) {
     </div>`;
 }
 
+function scrollWeekMatrixToLatest(wm) {
+  if (!wm) return;
+  const maxScroll = Math.max(0, wm.scrollWidth - wm.clientWidth);
+  if (maxScroll > 0) wm.scrollLeft = maxScroll;
+}
+
 function renderWeekMatrix(dates, weekMatrix, endDay) {
+  const wmPrev = $("#week-matrix");
+  const rangeKey = Array.isArray(dates) && dates.length ? `${dates[0]}..${dates[dates.length - 1]}` : "";
+  const sameRange = rangeKey && state._lastMatrixRangeKey === rangeKey;
+  const hadScroll = wmPrev && wmPrev.scrollWidth > wmPrev.clientWidth;
+  const prevScrollLeft = sameRange && hadScroll ? wmPrev.scrollLeft : null;
+  state._lastMatrixRangeKey = rangeKey;
   state.lastMatrixData = { dates, weekMatrix, endDay };
   const wm = $("#week-matrix");
   const titleEl = $("#matrix-title");
@@ -4746,7 +4761,20 @@ function renderWeekMatrix(dates, weekMatrix, endDay) {
         )}</button></div></div>`
       : "";
   wm.innerHTML = `<table class="matrix"><thead><tr><th>${esc(t("th_habit"))}</th>${headerDays}</tr></thead><tbody>${rows}</tbody></table>${foldBar}`;
+  requestAnimationFrame(() => {
+    if (prevScrollLeft !== null && wm.scrollWidth > wm.clientWidth) {
+      wm.scrollLeft = prevScrollLeft;
+    } else {
+      scrollWeekMatrixToLatest(wm);
+    }
+  });
 }
+window.addEventListener("resize", () => {
+  const wm = $("#week-matrix");
+  if (wm && wm.scrollWidth > wm.clientWidth && wm.scrollLeft === 0) {
+    scrollWeekMatrixToLatest(wm);
+  }
+});
 
 async function loadWeekMatrix(endDay) {
   const todayIsoNow = localDateISO(new Date());
