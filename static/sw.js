@@ -1,5 +1,5 @@
 /* Daily Offline-First Service Worker (caches app shell; API calls use in-app offline queue) */
-const CACHE_NAME = "daily-shell-v97";
+const CACHE_NAME = "daily-shell-v98";
 const SHELL_ASSETS = [
   "/",
   "/static/style.css",

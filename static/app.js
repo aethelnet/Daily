@@ -1401,9 +1401,11 @@ function renderTasksPanel() {
       : state.taskFilterHabitId && state.taskFilterHabitId !== "__none__"
       ? state.taskFilterHabitId
       : habSel.value || "";
+    const newHabLbl = state.lang === "en" ? "+ Create new habit…" : "+ Neues Habit anlegen…";
     habSel.innerHTML =
       `<option value="">${esc(t("tk_no_habit"))}</option>` +
-      (state.habits || []).map((h) => `<option value="${esc(h.id)}">${esc(h.name)}</option>`).join("");
+      (state.habits || []).map((h) => `<option value="${esc(h.id)}">${esc(h.name)}</option>`).join("") +
+      `<option value="__new__">${esc(newHabLbl)}</option>`;
     if (prevHab && (state.habits || []).some((h) => h.id === prevHab)) habSel.value = prevHab;
   }
   const blkSel = $("#tk-blocker");
@@ -5256,6 +5258,31 @@ function bindEvents() {
     syncQuickCreateColor();
   }
 
+  function setMobileQuickCreateOpen(open, focusInput = false) {
+    const form = $("#quick-create-form");
+    const btn = $("#btn-qc-mobile-toggle");
+    if (!form) return;
+    form.classList.toggle("is-mobile-open", !!open);
+    if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open && focusInput) {
+      form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      setTimeout(() => $("#qc-name")?.focus(), 40);
+    }
+  }
+  $("#btn-qc-mobile-toggle")?.addEventListener("click", () => {
+    const form = $("#quick-create-form");
+    const next = !(form && form.classList.contains("is-mobile-open"));
+    setMobileQuickCreateOpen(next, next);
+  });
+  $("#tk-habit")?.addEventListener("change", () => {
+    const sel = $("#tk-habit");
+    if (sel && sel.value === "__new__") {
+      sel.value = "";
+      state._pendingTaskHabitSelect = true;
+      setMobileQuickCreateOpen(true, true);
+    }
+  });
+
   $("#quick-create-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = $("#qc-name").value.trim();
@@ -5268,7 +5295,7 @@ function bindEvents() {
     const color = normalizeHexColor($("#qc-color")?.value) || getDefaultHabitColor();
     if (!name) return;
     try {
-      await api("/api/habits", {
+      const created = await api("/api/habits", {
         method: "POST",
         body: JSON.stringify({ name, kind, target, target_period, unit, color }),
       });
@@ -5280,8 +5307,16 @@ function bindEvents() {
       if ($("#qc-unit")) $("#qc-unit").value = "";
       $("#qc-period").value = "day";
       syncQuickCreateKindUI();
+      setMobileQuickCreateOpen(false, false);
       toast(t("habit_created", { name }));
       await loadToday();
+      if (state._pendingTaskHabitSelect && created && created.id) {
+        state._pendingTaskHabitSelect = false;
+        const habSel = $("#tk-habit");
+        if (habSel) habSel.value = created.id;
+        $("#task-quick-form")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        $("#tk-title")?.focus();
+      }
     } catch (err) {
       toast(t("err_prefix", { msg: err.message }));
     }
@@ -7778,7 +7813,8 @@ function bindEvents() {
       const titleInp = $("#tk-title");
       const title = (titleInp.value || "").trim();
       if (!title) return;
-      const habit_id = ($("#tk-habit") && $("#tk-habit").value) || null;
+      const rawHab = ($("#tk-habit") && $("#tk-habit").value) || null;
+      const habit_id = rawHab && rawHab !== "__new__" ? rawHab : null;
       const priority = tkPrioBtn && tkPrioBtn.dataset.active === "1" ? 1 : 0;
       const due_date = ($("#tk-due") && $("#tk-due").value) || "";
       const blocked_by_task_id = ($("#tk-blocker") && $("#tk-blocker").value) || null;
