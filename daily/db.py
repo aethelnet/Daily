@@ -782,8 +782,8 @@ def upsert_edge(
         raise ValueError(f"Invalid relation_type: {relation_type}")
     if context_window not in VALID_WINDOWS:
         raise ValueError(f"Invalid context_window: {context_window}")
-    if abs(weight) < 1e-6:
-        raise ValueError("Edge weight cannot be 0")
+    if relation_type == "rollup" and abs(weight) < 1e-6:
+        raise ValueError("Rollup edge weight cannot be 0")
     with get_conn(db_path) as conn:
         conn.execute(
             """
@@ -823,8 +823,8 @@ def update_edge(
         raise ValueError(f"Invalid relation_type: {relation_type}")
     if context_window not in VALID_WINDOWS:
         raise ValueError(f"Invalid context_window: {context_window}")
-    if abs(weight) < 1e-6:
-        raise ValueError("Edge weight cannot be 0")
+    if relation_type == "rollup" and abs(weight) < 1e-6:
+        raise ValueError("Rollup edge weight cannot be 0")
     with get_conn(db_path) as conn:
         cur_row = conn.execute("SELECT * FROM habit_edges WHERE id = ?", (edge_id,)).fetchone()
         if not cur_row:

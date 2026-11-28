@@ -616,7 +616,7 @@ def compute_analysis_board(days: int = 30, db_path: Path = DEFAULT_DB_PATH) -> d
             verdict = "collecting"
         elif abs(delta) < 0.15:
             verdict = "neutral"
-        elif expected_sign is None:
+        elif expected_sign is None or abs(expected_sign) < 1e-6:
             verdict = "positive" if delta > 0 else "negative"
         elif (delta > 0 and expected_sign > 0) or (delta < 0 and expected_sign < 0):
             verdict = "confirmed"
