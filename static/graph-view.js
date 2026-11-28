@@ -451,9 +451,11 @@
         const isFocusEdge = !focusId || e.source.id === focusId || e.target.id === focusId;
         const g = edgeCurveGeom(e);
         const isHyp = e.type === "hypothesis";
+        const isOpenHyp = isHyp && Math.abs(e.weight) < 1e-6;
         const targetKind = (e.target && e.target.kind) || "neutral";
-        const valenceCol =
-          targetKind === "max"
+        const valenceCol = isOpenHyp
+          ? theme.muted
+          : targetKind === "max"
             ? e.weight < 0
               ? theme.pos
               : theme.neg
@@ -498,7 +500,7 @@
 
           // Crisp weight label pill on focused edges (? prefix for hypotheses, KI for TabPFN edges)
           const pfx = isHyp ? "? " : e.isAi ? "KI " : "";
-          const wLbl = `${pfx}${e.weight >= 0 ? "+" : ""}${fmtW(e.weight)}`;
+          const wLbl = isOpenHyp ? "? ~" : `${pfx}${e.weight >= 0 ? "+" : ""}${fmtW(e.weight)}`;
           ctx.font = `600 ${Math.round(10 / Math.sqrt(camZoom))}px ui-monospace, SFMono-Regular, monospace`;
           const tw = ctx.measureText(wLbl).width;
           const padX = 4 / Math.sqrt(camZoom);

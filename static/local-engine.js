@@ -676,7 +676,7 @@
       let verdict = "collecting";
       if (wVals.length >= 2 && woVals.length >= 2 && delta != null) {
         if (Math.abs(delta) < 0.15) verdict = "neutral";
-        else if (expSign == null) verdict = delta > 0 ? "positive" : "negative";
+        else if (expSign == null || Math.abs(expSign) < 1e-6) verdict = delta > 0 ? "positive" : "negative";
         else verdict = delta * expSign > 0 ? "confirmed" : "surprising";
       }
       return {

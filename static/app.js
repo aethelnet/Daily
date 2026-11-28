@@ -3026,7 +3026,7 @@ function renderSetup(pairInfo = null, e2eeInfo = null) {
           <div class="row-inline">
             <strong>${esc(e.source_name)}</strong>
             <span class="chip">${esc(windowLabel(e.context_window))}</span>
-            <span class="chip ${edgeValenceChipClass(e.weight, habitKindById(e.target_id))}">${esc(e.weight >= 0 ? t("hyp_pos") : t("hyp_neg"))}</span>
+            <span class="chip ${Math.abs(e.weight) < 1e-6 ? "" : edgeValenceChipClass(e.weight, habitKindById(e.target_id))}">${esc(Math.abs(e.weight) < 1e-6 ? t("hyp_open") : e.weight > 0 ? t("hyp_pos") : t("hyp_neg"))}</span>
             <span class="arrow">→</span>
             <strong>${esc(e.target_name)}</strong>
           </div>
@@ -3460,7 +3460,7 @@ function populateHypForm(edge) {
   $("#hyp-edit-id").value = edge.id;
   $("#hyp-source").value = edge.source_id;
   $("#hyp-window").value = edge.context_window || "any";
-  $("#hyp-sign").value = edge.weight >= 0 ? "1" : "-1";
+  $("#hyp-sign").value = Math.abs(edge.weight) < 1e-6 ? "0" : edge.weight > 0 ? "1" : "-1";
   $("#hyp-target").value = edge.target_id;
   $("#hyp-note").value = edge.note || "";
   $("#btn-save-hyp").textContent = t("btn_save");
@@ -4959,7 +4959,9 @@ async function loadAnalysis() {
     const expChipHtml =
       h.expected_weight == null
         ? ""
-        : ` <span class="chip ${edgeValenceChipClass(h.expected_weight, habitKindById(h.target_id))}">${esc(h.expected_weight >= 0 ? t("hyp_pos") : t("hyp_neg"))}</span>`;
+        : Math.abs(h.expected_weight) < 1e-6
+        ? ` <span class="chip">${esc(t("hyp_open"))}</span>`
+        : ` <span class="chip ${edgeValenceChipClass(h.expected_weight, habitKindById(h.target_id))}">${esc(h.expected_weight > 0 ? t("hyp_pos") : t("hyp_neg"))}</span>`;
     const stats =
       h.avg_with != null && h.avg_without != null
         ? t("hyp_stats", {
