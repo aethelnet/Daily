@@ -64,30 +64,6 @@
           <button class="btn ghost icon-btn" id="btn-next-day" data-i18n-title="next_day" title="Nächster Tag">→</button>
           <button class="btn ghost sm hidden" id="btn-go-today" data-i18n="today">Heute</button>
         </div>
-
-        <form id="quick-create-form" class="quick-create">
-          <label class="qc-color-picker" id="qc-color-wrap" style="background:#2563eb" data-i18n-title="lbl_color" title="Farbe">
-            <input type="color" id="qc-color" value="#2563eb" data-i18n-title="lbl_color" title="Farbe" />
-          </label>
-          <input type="text" id="qc-name" data-i18n-placeholder="qc_placeholder" placeholder="+ Neue Karte (z. B. Kreativ, Kaffee, Temperatur °C)…" required />
-          <select id="qc-kind" data-i18n-title="qc_kind_title" title="Typ (Mehr / Weniger / Neutral / Messwert)">
-            <option value="min" data-i18n="kind_min">Mehr (↑)</option>
-            <option value="max" data-i18n="kind_max">Weniger (↓)</option>
-            <option value="neutral" selected data-i18n="kind_neutral">Neutral</option>
-            <option value="measure" data-i18n="kind_measure">Messwert (Ø)</option>
-          </select>
-          <div class="ac-wrap unit-ac-wrap hidden" id="qc-unit-wrap">
-            <input type="text" id="qc-unit" data-i18n-placeholder="qc_unit_ph" placeholder="°C, µg…" class="unit-sm" maxlength="12" autocomplete="off" />
-            <div id="qc-unit-ac" class="ac-list unit-ac-list hidden" role="listbox"></div>
-          </div>
-          <input type="number" id="qc-target" step="any" data-i18n-placeholder="qc_target_ph" placeholder="Ziel (opt.)" class="num-sm hidden" />
-          <select id="qc-period" data-i18n-title="qc_period_title" title="Zeitraum" class="hidden">
-            <option value="day" selected data-i18n="per_day_short">/ Tag</option>
-            <option value="week" data-i18n="per_week_short">/ Woche</option>
-            <option value="month" data-i18n="per_month_short">/ Monat</option>
-          </select>
-          <button type="submit" class="btn primary sm" data-i18n="btn_create">Anlegen</button>
-        </form>
       </div>
 
       <div id="today-filter-bar" class="filter-bar hidden">
@@ -157,6 +133,32 @@
       <div id="focus-clusters" class="focus-clusters hidden"></div>
       <div id="habit-grid" class="habit-grid"></div>
       <div id="dormant-habits-wrap" class="dormant-wrap hidden"></div>
+
+      <div class="quick-create-row">
+        <form id="quick-create-form" class="quick-create">
+          <label class="qc-color-picker" id="qc-color-wrap" style="background:#2563eb" data-i18n-title="lbl_color" title="Farbe">
+            <input type="color" id="qc-color" value="#2563eb" data-i18n-title="lbl_color" title="Farbe" />
+          </label>
+          <input type="text" id="qc-name" data-i18n-placeholder="qc_placeholder" placeholder="+ Neue Karte (z. B. Kreativ, Kaffee, Temperatur °C)…" required />
+          <select id="qc-kind" data-i18n-title="qc_kind_title" title="Typ (Mehr / Weniger / Neutral / Messwert)">
+            <option value="min" data-i18n="kind_min">Mehr (↑)</option>
+            <option value="max" data-i18n="kind_max">Weniger (↓)</option>
+            <option value="neutral" selected data-i18n="kind_neutral">Neutral</option>
+            <option value="measure" data-i18n="kind_measure">Messwert (Ø)</option>
+          </select>
+          <div class="ac-wrap unit-ac-wrap hidden" id="qc-unit-wrap">
+            <input type="text" id="qc-unit" data-i18n-placeholder="qc_unit_ph" placeholder="°C, µg…" class="unit-sm" maxlength="12" autocomplete="off" />
+            <div id="qc-unit-ac" class="ac-list unit-ac-list hidden" role="listbox"></div>
+          </div>
+          <input type="number" id="qc-target" step="any" data-i18n-placeholder="qc_target_ph" placeholder="Ziel (opt.)" class="num-sm hidden" />
+          <select id="qc-period" data-i18n-title="qc_period_title" title="Zeitraum" class="hidden">
+            <option value="day" selected data-i18n="per_day_short">/ Tag</option>
+            <option value="week" data-i18n="per_week_short">/ Woche</option>
+            <option value="month" data-i18n="per_month_short">/ Monat</option>
+          </select>
+          <button type="submit" class="btn primary sm" data-i18n="btn_create">Anlegen</button>
+        </form>
+      </div>
 
       <div class="panel log-panel">
         <div class="panel-head">
