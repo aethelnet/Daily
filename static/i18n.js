@@ -497,8 +497,9 @@
       btn_add_axis: "+ Achse anlegen",
       mood_causes_lbl: "Optional — welche Aktivitäten oder Einflüsse stecken dahinter?",
       mood_note_ph: "Notiz für dich — #tags (ab 2 Tagen) fließen ins Modell...",
-      mood_hidden_lbl: "Ausgeblendet:",
-      mood_hide_title: "Achse ausblenden",
+      mood_hidden_lbl: "Geparkt:",
+      mood_hide_title: "Achse parken (Historie bleibt erhalten)",
+      mood_restore_title: "Achse wieder hochholen",
       mood_title_edit: "Momentaufnahme bearbeiten",
 
       ee_title: "Eintrag bearbeiten",
@@ -1074,8 +1075,9 @@
       btn_add_axis: "+ Add axis",
       mood_causes_lbl: "Optional — which activities or factors are behind this?",
       mood_note_ph: "Note for you — #tags (2+ days) feed into model...",
-      mood_hidden_lbl: "Hidden:",
-      mood_hide_title: "Hide axis",
+      mood_hidden_lbl: "Parked:",
+      mood_hide_title: "Park axis (history stays intact)",
+      mood_restore_title: "Bring axis back up",
       mood_title_edit: "Edit snapshot",
 
       ee_title: "Edit entry",
