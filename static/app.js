@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Niklas Herlyn
 /* Daily v0.1 — Sharp, keyboard-first frontend (zero presets, signed +/- graph, TabPFN + Liquid ODE, DE/EN) */
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));

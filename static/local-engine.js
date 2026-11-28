@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Niklas Herlyn
 /* Daily Standalone Browser Engine — 100% Local-First in Browser (localStorage, Zero Server, Zero Tracking).
  * Activates automatically on static hosts (e.g. daily.aethelburg.network / github.io) when no custom server URL is set.
  * Mirrors the FastAPI backend API surface so the exact same UI runs serverlessly on any phone or desktop.
