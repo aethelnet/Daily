@@ -2399,7 +2399,8 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
 
 /* ==================== HABIT-COUPLED ONE-OFF NOTES ("OFFENE ZETTEL") ==================== */
 .tasks-panel {
-  margin-bottom: 14px;
+  margin-top: 16px;
+  margin-bottom: 16px;
 }
 .task-habit-pills {
   display: flex;
