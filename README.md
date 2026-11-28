@@ -1,7 +1,7 @@
 # <img src="static/icon.svg" width="28" height="28" align="absmiddle" alt="Daily logo" /> Daily — Local-First Signed-Graph Habit Tracker, Liquid ODE & TabPFN v2
 
 [![Live Web & PWA](https://img.shields.io/badge/Live_PWA-daily.aethelburg.network-368470?style=flat-square)](https://daily.aethelburg.network)
-[![License: MIT](https://img.shields.io/badge/License-MIT-15803d?style=flat-square)](LICENSE)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-334155?style=flat-square)](LICENSE)
 
 **Zero Presets. Zero Cloud Accounts. Zero Tracking.**  
 A calm, sharp scalpel for your habits and daily rhythms — works **100% locally in any browser/phone (PWA)** or **self-hosted with local TabPFN v2 AI**, with built-in **AES-256-GCM end-to-end encrypted multi-device sync** and bilingual **EN / DE** UI.
@@ -100,4 +100,7 @@ npm run sync:web && npx cap copy
 
 ## License
 
-[MIT](LICENSE) — Niklas Herlyn.
+**GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)** — Copyright © 2026 Niklas Herlyn. See [`LICENSE`](LICENSE).
+
+Any modified version distributed **or operated as a network/hosted service (SaaS, cloud sync, web app)** must make the complete corresponding source code (including server-side modifications) publicly available to its users under `AGPL-3.0-only` (Section 13).  
+*(Note: Earlier snapshots published before the relicense commit remain available under the MIT License as originally published.)*

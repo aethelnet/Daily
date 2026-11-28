@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>network.aethelburg.daily</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>AGPL-3.0-only</project_license>
   <name>Daily</name>
   <summary>Local-first signed-graph habit tracker &amp; rhythm observer</summary>
   <summary xml:lang="de">Lokaler Habit-Tracker mit Graph-Routing, Liquid ODE &amp; E2EE-Sync</summary>

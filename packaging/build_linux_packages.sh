@@ -86,7 +86,7 @@ Name:           daily
 Version:        ${VERSION}
 Release:        1
 Summary:        Local-first signed-graph habit tracker & rhythm observer
-License:        MIT
+License:        AGPL-3.0-only
 URL:            https://daily.aethelburg.network
 AutoReqProv:    no
 
