@@ -367,17 +367,19 @@ input[readonly]:focus {
   padding: 0;
 }
 
+.quick-create-row {
+  margin: 14px 0 18px;
+}
 .quick-create {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 1;
-  max-width: 520px;
+  width: 100%;
   flex-wrap: wrap;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 5px 6px;
+  padding: 6px 8px;
   box-shadow: var(--shadow-sm);
 }
 .quick-create input[type="text"] {
