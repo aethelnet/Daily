@@ -2627,7 +2627,7 @@ function renderMoodModal() {
             ${dotPicker}
             <strong class="mood-axis-title" data-dim-inline-edit="${esc(d.id)}" title="${esc(t("dim_rename_title"))}">${esc(dimName(d))}</strong>
           </span>
-          <button type="button" class="btn ghost sm" data-hide-dim="${esc(d.id)}" title="${esc(t("mood_hide_title"))}" style="padding:1px 6px;font-size:11px;">✕</button>
+          <button type="button" class="btn ghost sm" data-hide-dim="${esc(d.id)}" title="${esc(t("mood_hide_title"))}" aria-label="${esc(t("mood_hide_title"))}" style="padding:1px 6px;font-size:12px;line-height:1;">↓</button>
         </div>
         <div class="mood-scale" style="--scale-n:${sMax}">${btns}</div>
         ${anchors}
@@ -2644,7 +2644,7 @@ function renderMoodModal() {
       state.archivedDims
         .map(
           (d) =>
-            `<button type="button" class="pill" data-restore-dim="${esc(d.id)}">+ ${esc(dimName(d))}</button>`
+            `<button type="button" class="pill" data-restore-dim="${esc(d.id)}" title="${esc(t("mood_restore_title"))}">↑ ${esc(dimName(d))}</button>`
         )
         .join("")
     : "";
