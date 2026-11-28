@@ -367,6 +367,7 @@ input[readonly]:focus {
   padding: 0;
 }
 
+.qc-mobile-toggle { display: none; }
 .quick-create {
   display: flex;
   align-items: center;
@@ -2337,7 +2338,10 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
   .panel-head { flex-wrap: wrap; gap: 8px; }
   .row-2, .row-3 { grid-template-columns: 1fr; }
   .list-row, .ev-row, .route-cluster-row { flex-wrap: wrap; }
+  .day-bar { margin-bottom: 10px; gap: 8px; }
+  .qc-mobile-toggle { display: inline-flex; margin-left: auto; }
   .quick-create { width: 100%; max-width: 100%; flex-wrap: wrap; }
+  .quick-create:not(.is-mobile-open) { display: none; }
   .quick-create input[type="text"] { min-width: 0; flex: 1 1 160px; }
   .quick-create input[type="text"].unit-sm { flex: 0 0 88px; width: 88px; }
   .today-search-wrap { width: 100%; }
