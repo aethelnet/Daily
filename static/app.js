@@ -823,6 +823,57 @@ function renderNoteWithTags(raw) {
   return esc(raw || "").replace(/(^|\s)(#[a-zA-Z0-9äöüÄÖÜß_-]{2,24})/g, '$1<span class="tag-pill">$2</span>');
 }
 
+function extractHashTags(raw) {
+  const out = [];
+  const seen = new Set();
+  const re = /(?:^|\s)#([a-zA-Z0-9äöüÄÖÜß_-]{2,24})/g;
+  let m;
+  while ((m = re.exec(String(raw || ""))) !== null) {
+    const low = m[1].toLowerCase();
+    if (!seen.has(low)) {
+      seen.add(low);
+      out.push(low);
+    }
+  }
+  return out;
+}
+
+function getMergedKnownTags() {
+  const byTag = new Map();
+  for (const tg of state.tags || []) {
+    if (!tg || !tg.tag) continue;
+    const low = String(tg.tag).toLowerCase();
+    byTag.set(low, {
+      tag: low,
+      days: Number(tg.days || 0),
+      ai_active: !!tg.ai_active,
+      last_day: tg.last_day || "",
+      from_tasks: !!tg.from_tasks,
+    });
+  }
+  for (const tk of state.tasks || []) {
+    if (!tk || tk.deleted_at || !tk.title) continue;
+    const dIso = String(tk.done_at || tk.updated_at || tk.created_at || "").slice(0, 10);
+    for (const low of extractHashTags(tk.title)) {
+      if (!byTag.has(low)) {
+        byTag.set(low, {
+          tag: low,
+          days: tk.done_at && !tk.habit_id ? 1 : 0,
+          ai_active: false,
+          last_day: dIso,
+          from_tasks: !tk.done_at,
+        });
+      }
+    }
+  }
+  return Array.from(byTag.values()).sort(
+    (a, b) =>
+      b.days - a.days ||
+      String(b.last_day || "").localeCompare(String(a.last_day || "")) ||
+      a.tag.localeCompare(b.tag)
+  );
+}
+
 function noteHasTag(text, tag) {
   const escaped = String(tag || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(?:^|\\s)#${escaped}(?=\\s|$|[.,;:!?])`, "i").test(String(text || ""));
@@ -846,7 +897,7 @@ function renderTagSuggestChips(containerSel, inputSel) {
   const box = $(containerSel);
   const inp = $(inputSel);
   if (!box || !inp) return;
-  const tags = state.tags || [];
+  const tags = getMergedKnownTags();
   if (!tags.length) {
     box.classList.add("hidden");
     box.innerHTML = "";
@@ -855,15 +906,172 @@ function renderTagSuggestChips(containerSel, inputSel) {
   box.classList.remove("hidden");
   const curVal = inp.value || "";
   box.innerHTML = tags
-    .slice(0, 8)
+    .slice(0, 10)
     .map((tg) => {
       const sel = noteHasTag(curVal, tg.tag);
-      const tip = tg.ai_active
+      const isTaskOnly = tg.days <= 0;
+      const tip = isTaskOnly
+        ? t("tag_from_task_tip", { tag: tg.tag })
+        : tg.ai_active
         ? t("tag_ai_active_tip", { tag: tg.tag, n: tg.days })
         : t("tag_ai_pending_tip", { tag: tg.tag, n: tg.days });
-      return `<button type="button" class="tag-suggest-chip ${tg.ai_active ? "is-ai" : ""} ${sel ? "selected" : ""}" data-tag-pick="${esc(tg.tag)}" data-tag-input="${esc(inputSel)}" data-tag-box="${esc(containerSel)}" title="${esc(tip)}">#${esc(tg.tag)} <span class="tag-days">${tg.days}${esc(t("day_short"))}</span></button>`;
+      const metaBadge = isTaskOnly ? t("tag_task_meta") : `${tg.days}${t("day_short")}`;
+      return `<button type="button" class="tag-suggest-chip ${tg.ai_active ? "is-ai" : ""} ${sel ? "selected" : ""}" data-tag-pick="${esc(tg.tag)}" data-tag-input="${esc(inputSel)}" data-tag-box="${esc(containerSel)}" title="${esc(tip)}">#${esc(tg.tag)} <span class="tag-days">${esc(metaBadge)}</span></button>`;
     })
     .join("");
+}
+
+// Reusable inline `#tag` autocomplete for natural writing flow (Todos, Mood, Retro, Custom Log, Event Edit)
+let _hashAcEl = null;
+let _hashAcCtx = null;
+
+function ensureHashAcPopup() {
+  if (_hashAcEl) return _hashAcEl;
+  const el = document.createElement("div");
+  el.id = "hash-tag-ac";
+  el.className = "ac-list hash-ac-list hidden";
+  el.setAttribute("role", "listbox");
+  document.body.appendChild(el);
+  el.addEventListener("mousedown", (e) => {
+    const item = e.target.closest(".ac-item[data-hash-val]");
+    if (!item || !_hashAcCtx) return;
+    e.preventDefault();
+    applyHashTagCompletion(item.dataset.hashVal);
+  });
+  _hashAcEl = el;
+  return el;
+}
+
+function hideHashAcPopup() {
+  if (_hashAcEl) {
+    _hashAcEl.classList.add("hidden");
+    _hashAcEl.innerHTML = "";
+  }
+  _hashAcCtx = null;
+}
+
+function detectActiveHashToken(inputEl) {
+  if (!inputEl) return null;
+  const val = String(inputEl.value || "");
+  const caret = typeof inputEl.selectionStart === "number" ? inputEl.selectionStart : val.length;
+  const before = val.slice(0, caret);
+  const m = before.match(/(^|\s)#([a-zA-Z0-9äöüÄÖÜß_-]{0,24})$/);
+  if (!m) return null;
+  const hashStart = caret - m[2].length - 1;
+  return { start: hashStart, end: caret, query: m[2] };
+}
+
+function applyHashTagCompletion(tag) {
+  if (!_hashAcCtx || !tag) return;
+  const { inputEl, start, end, boxSel, inpSel } = _hashAcCtx;
+  const val = String(inputEl.value || "");
+  const after = val.slice(end);
+  const needSpace = !after || !/^\s/.test(after);
+  const insertion = `#${tag}${needSpace ? " " : ""}`;
+  inputEl.value = val.slice(0, start) + insertion + after;
+  const nextPos = start + insertion.length;
+  inputEl.focus();
+  try { inputEl.setSelectionRange(nextPos, nextPos); } catch {}
+  hideHashAcPopup();
+  if (boxSel && inpSel) renderTagSuggestChips(boxSel, inpSel);
+}
+
+function updateHashAcForInput(inputEl, boxSel, inpSel) {
+  const tok = detectActiveHashToken(inputEl);
+  if (!tok) {
+    if (_hashAcCtx && _hashAcCtx.inputEl === inputEl) hideHashAcPopup();
+    return;
+  }
+  const qLow = tok.query.toLowerCase();
+  const known = getMergedKnownTags();
+  const matches = known
+    .filter((tg) => !qLow || tg.tag.includes(qLow))
+    .sort((a, b) => {
+      const aPfx = qLow && a.tag.startsWith(qLow) ? 0 : 1;
+      const bPfx = qLow && b.tag.startsWith(qLow) ? 0 : 1;
+      if (aPfx !== bPfx) return aPfx - bPfx;
+      return b.days - a.days || a.tag.localeCompare(b.tag);
+    })
+    .slice(0, 7)
+    .map((tg) => ({
+      tag: tg.tag,
+      isNew: false,
+      meta: tg.days > 0 ? `${tg.days}${t("day_short")}` : t("tag_task_meta"),
+      aiActive: tg.ai_active,
+    }));
+
+  const hasExact = matches.some((m) => m.tag === qLow);
+  if (qLow.length >= 2 && !hasExact) {
+    matches.push({ tag: qLow, isNew: true, meta: t("tag_new_meta"), aiActive: false });
+  }
+  if (!matches.length) {
+    hideHashAcPopup();
+    return;
+  }
+
+  const pop = ensureHashAcPopup();
+  const activeIdx = matches.length ? 0 : -1;
+  _hashAcCtx = { inputEl, start: tok.start, end: tok.end, boxSel, inpSel, items: matches, activeIdx };
+  pop.innerHTML = matches
+    .map(
+      (it, i) => `
+      <button type="button" class="ac-item${i === activeIdx ? " is-active" : ""}${it.isNew ? " is-new-tag" : ""}" data-hash-val="${esc(it.tag)}">
+        <span class="ac-label mono">${it.isNew ? "+" : ""}#${esc(it.tag)}</span>
+        <span class="ac-meta mono">${esc(it.meta)}</span>
+      </button>`
+    )
+    .join("");
+  const rect = inputEl.getBoundingClientRect();
+  const popW = Math.min(Math.max(210, Math.round(rect.width)), window.innerWidth - 16);
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 8));
+  const spaceBelow = window.innerHeight - rect.bottom;
+  pop.style.width = `${popW}px`;
+  pop.style.left = `${Math.round(left)}px`;
+  if (spaceBelow >= 170 || spaceBelow >= rect.top) {
+    pop.style.top = `${Math.round(rect.bottom + 4)}px`;
+    pop.style.bottom = "auto";
+  } else {
+    pop.style.top = "auto";
+    pop.style.bottom = `${Math.round(window.innerHeight - rect.top + 4)}px`;
+  }
+  pop.classList.remove("hidden");
+}
+
+function attachHashTagAutocomplete(inputEl, boxSel, inpSel) {
+  if (!inputEl || inputEl.dataset.hashAcBound === "1") return;
+  inputEl.dataset.hashAcBound = "1";
+  inputEl.addEventListener("input", () => updateHashAcForInput(inputEl, boxSel, inpSel));
+  inputEl.addEventListener("click", () => updateHashAcForInput(inputEl, boxSel, inpSel));
+  inputEl.addEventListener("blur", () => {
+    setTimeout(() => {
+      if (_hashAcCtx && _hashAcCtx.inputEl === inputEl) hideHashAcPopup();
+    }, 120);
+  });
+  inputEl.addEventListener("keydown", (e) => {
+    if (!_hashAcCtx || _hashAcCtx.inputEl !== inputEl || !_hashAcEl || _hashAcEl.classList.contains("hidden")) return;
+    const items = _hashAcCtx.items || [];
+    if (!items.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      _hashAcCtx.activeIdx = (_hashAcCtx.activeIdx + 1) % items.length;
+      $$("#hash-tag-ac .ac-item").forEach((el, idx) => el.classList.toggle("is-active", idx === _hashAcCtx.activeIdx));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      _hashAcCtx.activeIdx = _hashAcCtx.activeIdx <= 0 ? items.length - 1 : _hashAcCtx.activeIdx - 1;
+      $$("#hash-tag-ac .ac-item").forEach((el, idx) => el.classList.toggle("is-active", idx === _hashAcCtx.activeIdx));
+    } else if (e.key === "Enter" || e.key === "Tab") {
+      const chosen = items[_hashAcCtx.activeIdx >= 0 ? _hashAcCtx.activeIdx : 0];
+      if (chosen) {
+        e.preventDefault();
+        e.stopPropagation();
+        applyHashTagCompletion(chosen.tag);
+      }
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      hideHashAcPopup();
+    }
+  });
 }
 
 function evaluateSelectionFit(habitId, selectedIds, byId) {
@@ -1581,7 +1789,7 @@ function renderTasksPanel() {
             <div class="task-row ${tk.priority ? "is-priority" : ""} ${isEditing ? "is-editing" : ""}" data-task-id="${esc(tk.id)}" data-tk-editable="1">
               <div class="task-row-main">
                 <button type="button" class="tk-check" data-tk-complete="${esc(tk.id)}" aria-label="Abhaken" title="Abhaken${tk.habit_name ? ` (+1 ${esc(tk.habit_name)})` : ""}"></button>
-                <span class="tk-title" data-tk-select="${esc(tk.id)}" role="button" tabindex="0" title="${esc(t("tk_select_edit_title"))}">${esc(tk.title)}</span>
+                <span class="tk-title" data-tk-select="${esc(tk.id)}" role="button" tabindex="0" title="${esc(t("tk_select_edit_title"))}">${renderNoteWithTags(tk.title)}</span>
                 <div class="tk-meta">${prioBadge}${dueBadge}${blocksBadge}${habPill}</div>
                 <div class="tk-actions">
                   <button type="button" class="tk-act-btn" data-tk-prereq-toggle="${esc(tk.id)}" title="${esc(t("tk_add_prereq_btn"))}">↳</button>
@@ -1626,7 +1834,7 @@ function renderTasksPanel() {
             <div class="task-row is-blocked ${isEditing ? "is-editing" : ""}" data-task-id="${esc(tk.id)}" data-tk-editable="1">
               <div class="task-row-main">
                 <span class="tk-lock" aria-hidden="true">◷</span>
-                <span class="tk-title" data-tk-select="${esc(tk.id)}" role="button" tabindex="0" title="${esc(t("tk_select_edit_title"))}">${esc(tk.title)}</span>
+                <span class="tk-title" data-tk-select="${esc(tk.id)}" role="button" tabindex="0" title="${esc(t("tk_select_edit_title"))}">${renderNoteWithTags(tk.title)}</span>
                 <span class="tk-wait-tag muted sm-text">${esc(t("tk_wait_prefix"))} <strong>${esc(tk.blocker_title || "…")}</strong></span>
                 <div class="tk-meta">${dueBadge}${habPill}</div>
                 <div class="tk-actions">
@@ -1656,7 +1864,7 @@ function renderTasksPanel() {
           <div class="task-row is-done" data-task-id="${esc(tk.id)}">
             <div class="task-row-main">
               <span class="tk-done-mark" aria-hidden="true">✓</span>
-              <span class="tk-title">${esc(tk.title)}</span>
+              <span class="tk-title">${renderNoteWithTags(tk.title)}</span>
               ${tk.habit_name ? `<span class="tk-hab-pill" style="--tk-col:${esc(tk.habit_color || "var(--accent)")}">${esc(tk.habit_name)}</span>` : ""}
               <div class="tk-actions">
                 <button type="button" class="tk-act-btn" data-tk-reopen="${esc(tk.id)}" title="Wieder öffnen">↺</button>
@@ -1671,6 +1879,7 @@ function renderTasksPanel() {
       doneList.innerHTML = "";
     }
   }
+  renderTagSuggestChips("#tk-tag-chips", "#tk-title");
 }
 
 function fmtShortDay(iso) {
@@ -5968,7 +6177,7 @@ function bindEvents() {
     }
   });
 
-  // Quick-pick existing #tag chips in Mood / Custom Log / Edit Entry / Retro note fields
+  // Quick-pick existing #tag chips + inline # autocomplete in Todos, Mood, Custom Log, Edit Entry & Retro!
   document.body.addEventListener("click", (e) => {
     const chip = e.target.closest("[data-tag-pick]");
     if (!chip) return;
@@ -5977,13 +6186,16 @@ function bindEvents() {
     renderTagSuggestChips(chip.dataset.tagBox, chip.dataset.tagInput);
   });
   [
+    ["#tk-tag-chips", "#tk-title"],
     ["#mood-tag-chips", "#mood-note"],
     ["#cl-tag-chips", "#cl-note"],
     ["#ee-tag-chips", "#ee-note"],
     ["#retro-tag-chips", "#retro-note"],
   ].forEach(([boxSel, inpSel]) => {
     const inp = $(inpSel);
-    if (inp) inp.addEventListener("input", () => renderTagSuggestChips(boxSel, inpSel));
+    if (!inp) return;
+    inp.addEventListener("input", () => renderTagSuggestChips(boxSel, inpSel));
+    attachHashTagAutocomplete(inp, boxSel, inpSel);
   });
 
   // Custom log modal

@@ -24,11 +24,13 @@ def compute_note_tag_stats(
     snapshots: list[dict[str, Any]] | None = None,
     limit: int = 24,
     days_window: int = 60,
+    tasks: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Count distinct local days per #tag within a rolling recency window (old abandoned tags fade out naturally)."""
+    """Count distinct local days per #tag within a rolling recency window (incl. task #tags)."""
     cutoff = (date.today() - timedelta(days=max(1, days_window) - 1)).isoformat() if days_window > 0 else ""
     by_day: dict[str, set[str]] = defaultdict(set)
     last_seen: dict[str, str] = {}
+    task_only_tags: dict[str, str] = {}
     for obj in (*events, *(snapshots or [])):
         if obj.get("deleted_at") or not obj.get("note"):
             continue
@@ -42,7 +44,30 @@ def compute_note_tag_stats(
         for tg in tags:
             if day_iso > last_seen.get(tg, ""):
                 last_seen[tg] = day_iso
+    for tk in tasks or []:
+        if tk.get("deleted_at") or not tk.get("title"):
+            continue
+        tags = extract_note_tags(tk.get("title"))
+        if not tags:
+            continue
+        done_iso = str(tk.get("done_at") or "")[:10]
+        created_iso = str(tk.get("updated_at") or tk.get("created_at") or "")[:10]
+        # Completed standalone tasks (no linked habit event) still count their #tags on done day
+        if len(done_iso) == 10 and not tk.get("habit_id") and (not cutoff or done_iso >= cutoff):
+            by_day[done_iso].update(tags)
+            for tg in tags:
+                if done_iso > last_seen.get(tg, ""):
+                    last_seen[tg] = done_iso
+        elif not done_iso:
+            for tg in tags:
+                if created_iso > task_only_tags.get(tg, ""):
+                    task_only_tags[tg] = created_iso
     counts = Counter(t for tags in by_day.values() for t in tags)
+    for tg, c_day in task_only_tags.items():
+        if tg not in counts:
+            counts[tg] = 0
+            if c_day > last_seen.get(tg, ""):
+                last_seen[tg] = c_day
     # Prefer frequency first, then most recently used, then alphabetical
     ordered = sorted(
         counts.items(),
@@ -52,7 +77,16 @@ def compute_note_tag_stats(
             kv[0],
         ),
     )
-    return [{"tag": t, "days": int(c), "ai_active": c >= 2, "last_day": last_seen.get(t, "")} for t, c in ordered[:limit]]
+    return [
+        {
+            "tag": t,
+            "days": int(c),
+            "ai_active": c >= 2,
+            "last_day": last_seen.get(t, ""),
+            "from_tasks": c == 0 and t in task_only_tags,
+        }
+        for t, c in ordered[:limit]
+    ]
 
 from .db import (
     DEFAULT_DB_PATH,

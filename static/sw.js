@@ -1,14 +1,14 @@
 /* Daily Offline-First Service Worker (caches app shell; API calls use in-app offline queue) */
-const CACHE_NAME = "daily-shell-v104";
+const CACHE_NAME = "daily-shell-v105";
 const SHELL_ASSETS = [
   "/",
-  "/static/style.css?v=104",
-  "/static/i18n.js?v=104",
-  "/static/qr.js?v=104",
-  "/static/local-engine.js?v=104",
-  "/static/e2ee-sync.js?v=104",
-  "/static/graph-view.js?v=104",
-  "/static/app.js?v=104",
+  "/static/style.css?v=105",
+  "/static/i18n.js?v=105",
+  "/static/qr.js?v=105",
+  "/static/local-engine.js?v=105",
+  "/static/e2ee-sync.js?v=105",
+  "/static/graph-view.js?v=105",
+  "/static/app.js?v=105",
   "/manifest.webmanifest",
   "/icon.svg",
   "/apple-touch-icon.png",

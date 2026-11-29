@@ -1179,6 +1179,19 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
 .ac-item:hover, .ac-item.is-active {
   background: color-mix(in srgb, var(--accent-soft) 65%, var(--surface-2));
 }
+.hash-ac-list {
+  position: fixed;
+  z-index: 2600;
+  margin-top: 0;
+  max-height: 220px;
+}
+.hash-ac-list .ac-item.is-new-tag .ac-label {
+  color: var(--accent);
+  font-weight: 600;
+}
+.tk-tag-chips {
+  margin-top: 6px;
+}
 .ac-label {
   overflow: hidden;
   text-overflow: ellipsis;

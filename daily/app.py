@@ -480,6 +480,7 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
             "tags": compute_note_tag_stats(
                 events_list,
                 list_snapshots(db_path=resolved_db),
+                tasks=list_tasks(db_path=resolved_db),
             ),
         }
 
