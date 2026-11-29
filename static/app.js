@@ -1096,6 +1096,31 @@ function renderToday(data) {
   } else {
     empty.classList.add("hidden");
 
+    // Helper: in "Eigene Reihenfolge", render crisp full-width group dividers whenever groups exist (persists even when cards are toggled!)
+    const renderGroupedGridItems = (items, getHabit, renderItem) => {
+      if (!items.length) return "";
+      const hasAnyGroup = !isSmart && items.some((it) => {
+        const h = getHabit(it);
+        return h && String(h.group_name || "").trim() !== "";
+      });
+      if (!hasAnyGroup) return items.map(renderItem).join("");
+      const out = [];
+      let prevGroup = null;
+      for (const it of items) {
+        const h = getHabit(it);
+        const g = h ? String(h.group_name || "").trim() : "";
+        if (g !== prevGroup) {
+          const lbl = g || t("habit_group_ungrouped");
+          out.push(
+            `<div class="today-group-divider" data-today-group="${esc(g)}"><span class="today-group-title">${esc(lbl)}</span><span class="today-group-line" aria-hidden="true"></span></div>`
+          );
+          prevGroup = g;
+        }
+        out.push(renderItem(it));
+      }
+      return out.join("");
+    };
+
     // 1. Render toggled focus cluster(s) — unified multi-select synergy compass when >= 2 cards selected!
     const shownInClusters = new Set();
     if (selectedIds.length >= 2) {
@@ -1106,33 +1131,35 @@ function renderToday(data) {
         .join("");
       const candidateIds = Array.from(connectedToSelected).filter((id) => !shownInClusters.has(id) && !!byId[id]);
       candidateIds.forEach((id) => shownInClusters.add(id));
-      candidateIds.sort((aId, bId) => {
-        const fa = fitById[aId], fb = fitById[bId];
-        if (fb.posHits !== fa.posHits) return fb.posHits - fa.posHits;
-        if (fa.negHits !== fb.negHits) return fa.negHits - fb.negHits;
-        return computeSmartScore(byId[bId], smartCtx) - computeSmartScore(byId[aId], smartCtx);
-      });
+      if (!isSmart) {
+        candidateIds.sort((aId, bId) => (byId[aId].sort_order ?? 0) - (byId[bId].sort_order ?? 0));
+      } else {
+        candidateIds.sort((aId, bId) => {
+          const fa = fitById[aId], fb = fitById[bId];
+          if (fb.posHits !== fa.posHits) return fb.posHits - fa.posHits;
+          if (fa.negHits !== fb.negHits) return fa.negHits - fb.negHits;
+          return computeSmartScore(byId[bId], smartCtx) - computeSmartScore(byId[aId], smartCtx);
+        });
+      }
       const childrenHtml = candidateIds.length
-        ? candidateIds
-            .map((cid) => {
-              const child = byId[cid];
-              const fit = fitById[cid];
-              const badges = [];
-              if (fit.posHits >= 2 && fit.negHits === 0) {
-                badges.push(`<span class="chip pos-chip">${esc(t("synergy_badge", { k: fit.posHits, n: selectedIds.length }))}</span>`);
-              } else {
-                fit.rels.slice(0, 2).forEach((r) => {
-                  const cls = r.isAi ? "ai-chip" : r.effectiveW >= 0 ? "pos-chip" : "neg-chip";
-                  const arrowTxt =
-                    r.dir === "in"
-                      ? `${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)} → ${r.anchorName}`
-                      : `${r.anchorName} → ${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)}`;
-                  badges.push(`<span class="chip ${cls}">${r.isAi ? `${t("mode_ai")} ` : ""}${esc(arrowTxt)}</span>`);
-                });
-              }
-              return renderHabitCardHtml(child, cardRenderOpts(child, { relBadge: badges.join("") }));
-            })
-            .join("")
+        ? renderGroupedGridItems(candidateIds, (cid) => byId[cid], (cid) => {
+            const child = byId[cid];
+            const fit = fitById[cid];
+            const badges = [];
+            if (fit.posHits >= 2 && fit.negHits === 0) {
+              badges.push(`<span class="chip pos-chip">${esc(t("synergy_badge", { k: fit.posHits, n: selectedIds.length }))}</span>`);
+            } else {
+              fit.rels.slice(0, 2).forEach((r) => {
+                const cls = r.isAi ? "ai-chip" : r.effectiveW >= 0 ? "pos-chip" : "neg-chip";
+                const arrowTxt =
+                  r.dir === "in"
+                    ? `${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)} → ${r.anchorName}`
+                    : `${r.anchorName} → ${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)}`;
+                badges.push(`<span class="chip ${cls}">${r.isAi ? `${t("mode_ai")} ` : ""}${esc(arrowTxt)}</span>`);
+              });
+            }
+            return renderHabitCardHtml(child, cardRenderOpts(child, { relBadge: badges.join("") }));
+          })
         : `<div class="muted sm-text">${esc(t("no_connected"))}</div>`;
 
       clustersBox.innerHTML = `
@@ -1153,12 +1180,16 @@ function renderToday(data) {
         shownInClusters.add(anchorId);
         const rels = getConnectedNeighbors(anchorId).filter((r) => !!byId[r.id]);
         rels.forEach((r) => shownInClusters.add(r.id));
-        rels.sort((a, b) => {
-          const wa = anchor.kind === "max" ? -a.weight : a.weight;
-          const wb = anchor.kind === "max" ? -b.weight : b.weight;
-          if ((wb > 0) !== (wa > 0)) return wb > 0 ? 1 : -1;
-          return computeSmartScore(byId[b.id], smartCtx) - computeSmartScore(byId[a.id], smartCtx);
-        });
+        if (!isSmart) {
+          rels.sort((a, b) => (byId[a.id].sort_order ?? 0) - (byId[b.id].sort_order ?? 0));
+        } else {
+          rels.sort((a, b) => {
+            const wa = anchor.kind === "max" ? -a.weight : a.weight;
+            const wb = anchor.kind === "max" ? -b.weight : b.weight;
+            if ((wb > 0) !== (wa > 0)) return wb > 0 ? 1 : -1;
+            return computeSmartScore(byId[b.id], smartCtx) - computeSmartScore(byId[a.id], smartCtx);
+          });
+        }
         const renderFocusRelCard = (r) => {
           const child = byId[r.id];
           const effW = anchor.kind === "max" ? -r.weight : r.weight;
@@ -1179,7 +1210,7 @@ function renderToday(data) {
             <div class="focus-children-head">
               <span>${esc(t("connected_in_head", { name: anchor.name, n: inRels.length }))}</span>
             </div>
-            <div class="focus-children-grid">${inRels.map(renderFocusRelCard).join("")}</div>
+            <div class="focus-children-grid">${renderGroupedGridItems(inRels, (r) => byId[r.id], renderFocusRelCard)}</div>
           </div>`);
         }
         if (outRels.length) {
@@ -1188,7 +1219,7 @@ function renderToday(data) {
             <div class="focus-children-head">
               <span>${esc(t("connected_out_head", { name: anchor.name, n: outRels.length }))}</span>
             </div>
-            <div class="focus-children-grid">${outRels.map(renderFocusRelCard).join("")}</div>
+            <div class="focus-children-grid">${renderGroupedGridItems(outRels, (r) => byId[r.id], renderFocusRelCard)}</div>
           </div>`);
         }
         const childrenBodyHtml = sections.length
@@ -1242,7 +1273,7 @@ function renderToday(data) {
     if (!visible.length) {
       grid.innerHTML = `<div class="muted sm-text" style="padding:12px 2px;">${esc(t("no_filter_match"))}</div>`;
     } else {
-      grid.innerHTML = activeRest.map((h) => renderHabitCardHtml(h, cardRenderOpts(h))).join("");
+      grid.innerHTML = renderGroupedGridItems(activeRest, (h) => h, (h) => renderHabitCardHtml(h, cardRenderOpts(h)));
     }
 
     if (dormantBox) {
@@ -1254,7 +1285,7 @@ function renderToday(data) {
           ? t(hideKey, { n: dormantRest.length })
           : t(showKey, { n: dormantRest.length });
         const expandedHtml = state.showDormantToday
-          ? `<div class="habit-grid">${dormantRest.map((h) => renderHabitCardHtml(h, cardRenderOpts(h, { softDim: true }))).join("")}</div>`
+          ? `<div class="habit-grid">${renderGroupedGridItems(dormantRest, (h) => h, (h) => renderHabitCardHtml(h, cardRenderOpts(h, { softDim: true })))}</div>`
           : "";
         dormantBox.innerHTML = `
           <div class="dormant-toggle-row">
@@ -4277,7 +4308,7 @@ const CHART_MIN_HR = -60 * 24;
 const CHART_MAX_HR = 8 * 24;
 
 function getPresetChartView(zoom, nowHr = 12) {
-  if (zoom === "h24") return { startHr: -2, endHr: 28 };
+  if (zoom === "h24") return { startHr: 0, endHr: 24 };
   if (zoom === "w8") return { startHr: -54 * 24, endHr: 24 + 96 };
   return { startHr: -13 * 24, endHr: Math.max(24 + 48, nowHr + 48) };
 }
@@ -4308,7 +4339,9 @@ function syncChartPresetButtons() {
   if (nowBtn && v) {
     const meta = state.lastTimelineMeta || {};
     const nowHr = meta.now_hr != null ? Number(meta.now_hr) : 12;
-    const isNowCentered = nowHr >= v.startHr + span * 0.1 && nowHr <= v.endHr - span * 0.04;
+    const padLeft = v.startHr < 0 ? span * 0.08 : 0;
+    const padRight = v.endHr > 24 ? span * 0.04 : 0;
+    const isNowCentered = nowHr >= v.startHr + padLeft && nowHr <= v.endHr - padRight;
     nowBtn.classList.toggle("hidden", isNowCentered);
   }
 }
@@ -5048,10 +5081,26 @@ function renderWeekMatrix(dates, weekMatrix, endDay) {
     return;
   }
 
-  // Fold inactive (all-zero) rows in this 7-day window cleanly so rare 3-6 month habits never bloat the table!
+  // Fold beyond Top-10 active rows (plus inactive rows) behind one clean toggle so Befinden stays in view!
+  const MATRIX_FOLD_LIMIT = 10;
   const activeRows = weekMatrix.filter((r) => (r.days || []).some((c) => Number(c.effective || 0) !== 0));
   const inactiveRows = weekMatrix.filter((r) => !(r.days || []).some((c) => Number(c.effective || 0) !== 0));
-  const shownRows = !activeRows.length || state.showInactiveMatrix ? weekMatrix : activeRows;
+  const baseRows = activeRows.length ? activeRows : weekMatrix;
+  const compactRows = baseRows.slice(0, MATRIX_FOLD_LIMIT);
+  if (
+    state.selectedMatrixHabitId &&
+    !compactRows.some((r) => r.habit_id === state.selectedMatrixHabitId)
+  ) {
+    const selRow = weekMatrix.find((r) => r.habit_id === state.selectedMatrixHabitId);
+    if (selRow) compactRows.push(selRow);
+  }
+  const hasFoldable = weekMatrix.length > compactRows.length;
+  const shownRows = !hasFoldable || state.showInactiveMatrix ? weekMatrix : compactRows;
+  const hiddenCount = Math.max(0, weekMatrix.length - compactRows.length);
+  const onlyInactiveHidden =
+    activeRows.length > 0 &&
+    activeRows.length <= MATRIX_FOLD_LIMIT &&
+    hiddenCount === inactiveRows.length;
 
   const dimsById = {};
   (state.stateDims || []).forEach((d) => { dimsById[d.id] = d; });
@@ -5083,14 +5132,17 @@ function renderWeekMatrix(dates, weekMatrix, endDay) {
     </tr>${cfRowHtml}`;
     })
     .join("");
-  const foldBar =
-    activeRows.length && inactiveRows.length
-      ? `<div class="matrix-fold-bar"><div class="dormant-toggle-row"><button type="button" class="btn ghost sm" data-toggle-inactive-matrix="1">${esc(
-          state.showInactiveMatrix
+  const foldBar = hasFoldable
+    ? `<div class="matrix-fold-bar"><div class="dormant-toggle-row"><button type="button" class="btn ghost sm" data-toggle-inactive-matrix="1">${esc(
+        state.showInactiveMatrix
+          ? onlyInactiveHidden
             ? t("matrix_hide_inactive", { n: inactiveRows.length })
-            : t("matrix_show_inactive", { n: inactiveRows.length })
-        )}</button></div></div>`
-      : "";
+            : t("matrix_collapse_more", { limit: compactRows.length })
+          : onlyInactiveHidden
+            ? t("matrix_show_inactive", { n: inactiveRows.length })
+            : t("matrix_show_more", { total: weekMatrix.length, n: hiddenCount })
+      )}</button></div></div>`
+    : "";
   wm.innerHTML = `<table class="matrix"><thead><tr><th>${esc(t("th_habit"))}</th>${headerDays}</tr></thead><tbody>${rows}</tbody></table>${foldBar}`;
   requestAnimationFrame(() => {
     if (prevScrollLeft !== null && wm.scrollWidth > wm.clientWidth) {

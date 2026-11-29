@@ -467,6 +467,31 @@ input[readonly]:focus {
   gap: 13px;
   margin-bottom: 22px;
 }
+.today-group-divider {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 2px 2px 0;
+}
+.today-group-divider:first-child {
+  margin-top: 0;
+}
+.today-group-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.today-group-line {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+  opacity: 0.85;
+}
 
 .habit-card {
   position: relative;
