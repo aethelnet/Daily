@@ -421,7 +421,10 @@ function setTab(tab, opts = {}) {
   if (tab === "today") loadToday();
   if (tab === "setup") {
     const prePop = Boolean(opts.editId && (state.habits || []).some((h) => h.id === opts.editId));
-    if (prePop) populateHabitForm(opts.editId, { instant: true });
+    if (prePop) {
+      populateHabitForm(opts.editId, { instant: true });
+      prefillRoutingFromTodayFocus(opts.editId);
+    }
     loadSetup(opts.editId || null, { skipScroll: prePop });
   }
   if (tab === "analysis") {
@@ -2729,14 +2732,29 @@ function syncRoutingModeUI(mode) {
   });
 }
 
+function renderLanPairingPanel(pairInfo) {
+  const lanClientFields = $("#sync-lan-client-fields");
+  if (pairInfo && pairInfo.standalone) {
+    $("#sync-qr-box").classList.add("hidden");
+    $("#sync-pair-row").classList.add("hidden");
+    if (lanClientFields) lanClientFields.classList.remove("hidden");
+    $("#sync-hint-text").innerHTML = t("lan_standalone_html");
+  } else if (pairInfo) {
+    $("#sync-qr-box").classList.remove("hidden");
+    $("#sync-pair-row").classList.remove("hidden");
+    // On the local PC server itself, hide client-only LAN server/token inputs to avoid confusion
+    if (lanClientFields) lanClientFields.classList.add("hidden");
+    $("#sync-pair-url").value = pairInfo.primary_url || "";
+    $("#sync-qr-box").innerHTML = pairInfo.qr_svg || `<span class="muted sm-text">QR</span>`;
+  }
+}
+
 async function loadSetup(editId = null, opts = {}) {
-  const [data, pairInfo, e2eeInfo] = await Promise.all([
-    api("/api/habits?include_archived=true"),
-    api("/api/sync/info").catch(() => null),
-    isStandaloneBrowserMode()
-      ? Promise.resolve(window.DailyE2EE ? window.DailyE2EE.loadCfg() : null)
-      : api("/api/e2ee/config").catch(() => null),
-  ]);
+  const pairPromise = api("/api/sync/info").catch(() => null);
+  const e2eePromise = isStandaloneBrowserMode()
+    ? Promise.resolve(window.DailyE2EE ? window.DailyE2EE.loadCfg() : null)
+    : api("/api/e2ee/config").catch(() => null);
+  const data = await api("/api/habits?include_archived=true");
   const all = data.habits || [];
   state.habits = all.filter((h) => !h.archived);
   state.archivedHabits = all.filter((h) => !!h.archived);
@@ -2744,9 +2762,50 @@ async function loadSetup(editId = null, opts = {}) {
   state.graphEdges = data.active_graph_edges || data.edges;
   state.liquidByHabit = data.liquid || {};
   state.settings = data.settings || {};
-  renderSetup(pairInfo, e2eeInfo);
+  renderSetup(null, null);
   if (editId) populateHabitForm(editId, { scroll: !opts.skipScroll });
   prefillRoutingFromTodayFocus(editId);
+  pairPromise.then((pairInfo) => {
+    if (pairInfo) renderLanPairingPanel(pairInfo);
+  });
+  e2eePromise.then((e2eeInfo) => {
+    if (e2eeInfo) renderE2EEPanel(e2eeInfo);
+  });
+}
+
+function findStrongestRollupPair(id, validIds) {
+  const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
+  const out = rollups
+    .filter((e) => e.source_id === id && validIds.has(e.target_id))
+    .sort((a, b) => Math.abs(Number(b.weight || 0)) - Math.abs(Number(a.weight || 0)));
+  if (out.length) return { src: id, dst: out[0].target_id };
+  const inc = rollups
+    .filter((e) => e.target_id === id && validIds.has(e.source_id))
+    .sort((a, b) => Math.abs(Number(b.weight || 0)) - Math.abs(Number(a.weight || 0)));
+  if (inc.length) return { src: inc[0].source_id, dst: id };
+  return { src: id, dst: pickDefaultRouteTarget(id) };
+}
+
+function applyRoutingPairSelection(srcId, dstId, { openCluster = false } = {}) {
+  if (!srcId || !dstId || srcId === dstId) return;
+  const rfSrc = $("#rf-source");
+  const rfDst = $("#rf-target");
+  if (!rfSrc || !rfDst || rfSrc.options.length < 2) return;
+  const editIdEl = $("#rf-edit-id");
+  if (editIdEl) editIdEl.value = "";
+  const cancelBtn = $("#btn-cancel-rollup");
+  if (cancelBtn) cancelBtn.classList.add("hidden");
+  rfSrc.value = srcId;
+  rfDst.value = dstId;
+  if ($("#hyp-source")) $("#hyp-source").value = srcId;
+  if ($("#hyp-target")) $("#hyp-target").value = dstId;
+  syncRollupExistingMatch({ autofill: true, resetMissing: true });
+  if (openCluster && state.openRouteClusters && dstId) {
+    state.openRouteClusters.add(dstId);
+    renderRollupList();
+  } else {
+    highlightActiveRollupRow();
+  }
 }
 
 function prefillRoutingFromTodayFocus(editId = null) {
@@ -2759,48 +2818,67 @@ function prefillRoutingFromTodayFocus(editId = null) {
 
   const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
   const findRollup = (a, b) => rollups.find((e) => e.source_id === a && e.target_id === b) || null;
-  const strongestConnectedFor = (id) => {
-    const out = rollups
-      .filter((e) => e.source_id === id && validIds.has(e.target_id))
-      .sort((a, b) => Math.abs(Number(b.weight || 0)) - Math.abs(Number(a.weight || 0)));
-    if (out.length) return { src: id, dst: out[0].target_id };
-    const inc = rollups
-      .filter((e) => e.target_id === id && validIds.has(e.source_id))
-      .sort((a, b) => Math.abs(Number(b.weight || 0)) - Math.abs(Number(a.weight || 0)));
-    if (inc.length) return { src: inc[0].source_id, dst: id };
-    return { src: id, dst: pickDefaultRouteTarget(id) };
-  };
 
   let srcId = null;
   let dstId = null;
   if (toggled.length >= 2) {
-    const a = validEdit || toggled[0];
-    const b = toggled.find((id) => id !== a) || toggled[1];
-    if (findRollup(a, b)) { srcId = a; dstId = b; }
-    else if (findRollup(b, a)) { srcId = b; dstId = a; }
-    else { srcId = a; dstId = b; }
+    if (validEdit) {
+      const others = toggled.filter((id) => id !== validEdit);
+      let best = null;
+      for (const other of others) {
+        const fwd = findRollup(validEdit, other);
+        if (fwd && (!best || Math.abs(Number(fwd.weight || 0)) > best.mag)) {
+          best = { src: validEdit, dst: other, mag: Math.abs(Number(fwd.weight || 0)) };
+        }
+        const rev = findRollup(other, validEdit);
+        if (rev && (!best || Math.abs(Number(rev.weight || 0)) > best.mag)) {
+          best = { src: other, dst: validEdit, mag: Math.abs(Number(rev.weight || 0)) };
+        }
+      }
+      if (best) {
+        srcId = best.src;
+        dstId = best.dst;
+      } else if (others.length) {
+        srcId = validEdit;
+        dstId = others[others.length - 1];
+      }
+    } else {
+      let best = null;
+      for (let i = 0; i < toggled.length; i++) {
+        for (let j = i + 1; j < toggled.length; j++) {
+          const a = toggled[i], b = toggled[j];
+          const fwd = findRollup(a, b);
+          if (fwd && (!best || Math.abs(Number(fwd.weight || 0)) > best.mag)) {
+            best = { src: a, dst: b, mag: Math.abs(Number(fwd.weight || 0)) };
+          }
+          const rev = findRollup(b, a);
+          if (rev && (!best || Math.abs(Number(rev.weight || 0)) > best.mag)) {
+            best = { src: b, dst: a, mag: Math.abs(Number(rev.weight || 0)) };
+          }
+        }
+      }
+      if (best) {
+        srcId = best.src;
+        dstId = best.dst;
+      } else {
+        srcId = toggled[0];
+        dstId = toggled[1];
+      }
+    }
   } else if (toggled.length === 1) {
     const a = toggled[0];
     if (validEdit && validEdit !== a) {
-      if (findRollup(a, validEdit) && !findRollup(validEdit, a)) { srcId = a; dstId = validEdit; }
+      if (findRollup(validEdit, a)) { srcId = validEdit; dstId = a; }
+      else if (findRollup(a, validEdit)) { srcId = a; dstId = validEdit; }
       else { srcId = validEdit; dstId = a; }
     } else {
-      ({ src: srcId, dst: dstId } = strongestConnectedFor(a));
+      ({ src: srcId, dst: dstId } = findStrongestRollupPair(a, validIds));
     }
   } else if (validEdit) {
-    ({ src: srcId, dst: dstId } = strongestConnectedFor(validEdit));
+    ({ src: srcId, dst: dstId } = findStrongestRollupPair(validEdit, validIds));
   }
 
-  if (!srcId || !dstId || srcId === dstId) return;
-  if ($("#rf-source")) $("#rf-source").value = srcId;
-  if ($("#rf-target")) $("#rf-target").value = dstId;
-  if ($("#hyp-source")) $("#hyp-source").value = srcId;
-  if ($("#hyp-target")) $("#hyp-target").value = dstId;
-  syncRollupExistingMatch({ autofill: true });
-  if (state.openRouteClusters && dstId) {
-    state.openRouteClusters.add(dstId);
-    renderRollupList();
-  }
+  applyRoutingPairSelection(srcId, dstId, { openCluster: true });
 }
 
 function formatAnchorBadge(h) {
@@ -3020,20 +3098,7 @@ function renderSetup(pairInfo = null, e2eeInfo = null) {
   }
 
   // Sync & Pairing info
-  const lanClientFields = $("#sync-lan-client-fields");
-  if (pairInfo && pairInfo.standalone) {
-    $("#sync-qr-box").classList.add("hidden");
-    $("#sync-pair-row").classList.add("hidden");
-    if (lanClientFields) lanClientFields.classList.remove("hidden");
-    $("#sync-hint-text").innerHTML = t("lan_standalone_html");
-  } else if (pairInfo) {
-    $("#sync-qr-box").classList.remove("hidden");
-    $("#sync-pair-row").classList.remove("hidden");
-    // On the local PC server itself, hide client-only LAN server/token inputs to avoid confusion
-    if (lanClientFields) lanClientFields.classList.add("hidden");
-    $("#sync-pair-url").value = pairInfo.primary_url || "";
-    $("#sync-qr-box").innerHTML = pairInfo.qr_svg || `<span class="muted sm-text">QR</span>`;
-  }
+  renderLanPairingPanel(pairInfo);
   $("#sync-custom-server").value = localStorage.getItem("daily_server_url") || "";
   $("#sync-custom-token").value = localStorage.getItem("daily_sync_token") || "";
   renderE2EEPanel(e2eeInfo);
@@ -3100,7 +3165,7 @@ function renderSetup(pairInfo = null, e2eeInfo = null) {
   renderHabitColorSwatches();
 }
 
-function renderRollupList() {
+function renderRollupList({ keepAcClosed = false } = {}) {
   const box = $("#rollup-list");
   if (!box) return;
   const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
@@ -3135,8 +3200,146 @@ function renderRollupList() {
     );
   }
 
+  const activeEditEdgeId = $("#rf-edit-id")?.value || "";
+  const sortEdgeList = (list) => {
+    list.sort((a, b) => {
+      const aPos = Number(a.weight) >= 0 ? 0 : 1;
+      const bPos = Number(b.weight) >= 0 ? 0 : 1;
+      if (aPos !== bPos) return aPos - bPos;
+      const magDiff = Math.abs(Number(b.weight)) - Math.abs(Number(a.weight));
+      if (Math.abs(magDiff) > 1e-6) return magDiff;
+      const sa = orderIdx[a.source_id] ?? 99999;
+      const sb = orderIdx[b.source_id] ?? 99999;
+      if (sa !== sb) return sa - sb;
+      return String(a.source_name || "").localeCompare(String(b.source_name || ""));
+    });
+  };
+  const renderCountSummary = (edgesList, kindForValence) => {
+    const posCnt = edgesList.filter((e) => Number(e.weight) >= 0).length;
+    const negCnt = edgesList.length - posCnt;
+    const posCls = kindForValence === "max" ? "neg" : kindForValence === "min" ? "pos" : "muted";
+    const negCls = kindForValence === "max" ? "pos" : kindForValence === "min" ? "neg" : "muted";
+    return [
+      posCnt ? `<span class="${posCls}">+${posCnt}</span>` : "",
+      negCnt ? `<span class="${negCls}">−${negCnt}</span>` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  };
+  const renderEdgeRow = (e, dir = "in") => {
+    const isEditing = activeEditEdgeId && String(activeEditEdgeId) === String(e.id);
+    const dstH = habitById[e.target_id];
+    const tKind = (dstH && dstH.kind) || "neutral";
+    if (dir === "out") {
+      const dColor = (dstH && dstH.color) || "var(--muted)";
+      const dName = e.target_name || (dstH && dstH.name) || e.target_id;
+      return `
+          <div class="route-cluster-row is-clickable${isEditing ? " is-editing" : ""}" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">
+            <div class="row-inline" style="min-width:0;">
+              <span class="arrow">→</span>
+              <span class="ev-dot" style="background:${esc(dColor)}"></span>
+              <strong>${esc(dName)}</strong>
+              <span class="chip ${edgeValenceChipClass(e.weight, tKind)}">${e.weight >= 0 ? "+" : ""}${fmtNum(e.weight)}</span>
+            </div>
+            <div class="row-inline">
+              <button type="button" class="btn ghost sm" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">Edit</button>
+              <button type="button" class="btn ghost sm" data-del-edge="${e.id}" title="${esc(t("del_title"))}">✕</button>
+            </div>
+          </div>`;
+    }
+    const srcH = habitById[e.source_id];
+    const sColor = (srcH && srcH.color) || "var(--muted)";
+    return `
+          <div class="route-cluster-row is-clickable${isEditing ? " is-editing" : ""}" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">
+            <div class="row-inline" style="min-width:0;">
+              <span class="ev-dot" style="background:${esc(sColor)}"></span>
+              <strong>${esc(e.source_name)}</strong>
+              <span class="chip ${edgeValenceChipClass(e.weight, tKind)}">${e.weight >= 0 ? "+" : ""}${fmtNum(e.weight)}</span>
+            </div>
+            <div class="row-inline">
+              <button type="button" class="btn ghost sm" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">Edit</button>
+              <button type="button" class="btn ghost sm" data-del-edge="${e.id}" title="${esc(t("del_title"))}">✕</button>
+            </div>
+          </div>`;
+  };
+
+  // When searching or graph-focusing a single habit, show BOTH directions cleanly side-by-side (incoming -> X, outgoing X -> ...)
+  let spotlightHabit = focusHabit;
+  if (!spotlightHabit && q) {
+    const allH = Object.values(habitById);
+    const exact = allH.find((h) => String(h.name || "").toLowerCase() === q);
+    if (exact) {
+      spotlightHabit = exact;
+    } else {
+      const linkedHabitIds = new Set();
+      for (const e of filteredRollups) {
+        linkedHabitIds.add(e.source_id);
+        linkedHabitIds.add(e.target_id);
+      }
+      const matchedLinked = allH.filter(
+        (h) => linkedHabitIds.has(h.id) && String(h.name || "").toLowerCase().includes(q)
+      );
+      if (matchedLinked.length === 1) spotlightHabit = matchedLinked[0];
+    }
+  }
+
+  let spotlightHtml = "";
+  let remainingRollups = filteredRollups;
+  if (spotlightHabit && filteredRollups.length) {
+    const inEdges = filteredRollups.filter((e) => e.target_id === spotlightHabit.id);
+    const outEdges = filteredRollups.filter((e) => e.source_id === spotlightHabit.id);
+    if (inEdges.length || outEdges.length) {
+      remainingRollups = filteredRollups.filter(
+        (e) => e.target_id !== spotlightHabit.id && e.source_id !== spotlightHabit.id
+      );
+      const mColor = spotlightHabit.color || "var(--muted)";
+      const mBadge =
+        spotlightHabit.kind !== "neutral"
+          ? `<span class="badge ${esc(kindBadgeClass(spotlightHabit))}">${esc(kindBadgeText(spotlightHabit))}</span>`
+          : "";
+      const parts = [];
+      if (inEdges.length) {
+        sortEdgeList(inEdges);
+        parts.push(`
+      <details class="route-cluster" data-route-target="${esc(spotlightHabit.id)}" open>
+        <summary class="route-cluster-head">
+          <div class="row-inline" style="min-width:0;">
+            <span class="route-caret"></span>
+            <span class="arrow">→</span>
+            <span class="ev-dot" style="background:${esc(mColor)}"></span>
+            <strong>${esc(spotlightHabit.name)}</strong>
+            ${mBadge}
+          </div>
+          <span class="mono sm-text muted">${renderCountSummary(inEdges, spotlightHabit.kind || "neutral")}</span>
+        </summary>
+        <div class="route-cluster-items">${inEdges.map((e) => renderEdgeRow(e, "in")).join("")}</div>
+      </details>`);
+      }
+      if (outEdges.length) {
+        sortEdgeList(outEdges);
+        const outCountTxt =
+          outEdges.length === 1 ? t("route_rules_one") : t("route_rules_many", { n: outEdges.length });
+        parts.push(`
+      <details class="route-cluster route-cluster-out" data-route-source="${esc(spotlightHabit.id)}" open>
+        <summary class="route-cluster-head">
+          <div class="row-inline" style="min-width:0;">
+            <span class="route-caret"></span>
+            <span class="ev-dot" style="background:${esc(mColor)}"></span>
+            <strong>${esc(spotlightHabit.name)}</strong>
+            <span class="arrow">→</span>
+            <span class="muted sm-text">${esc(t("route_dir_out", { name: "" }).trim())}</span>
+          </div>
+          <span class="mono sm-text muted">${esc(outCountTxt)}</span>
+        </summary>
+        <div class="route-cluster-items">${outEdges.map((e) => renderEdgeRow(e, "out")).join("")}</div>
+      </details>`);
+      }
+      spotlightHtml = parts.join("");
+    }
+  }
+
   const groupsMap = new Map();
-  for (const e of filteredRollups) {
+  for (const e of remainingRollups) {
     if (!groupsMap.has(e.target_id)) {
       groupsMap.set(e.target_id, {
         target_id: e.target_id,
@@ -3158,7 +3361,7 @@ function renderRollupList() {
   const autoOpen = rollups.length <= 8;
   const showTools = !focusId && (rollups.length >= 4 || groups.length >= 2 || !!q);
   const allCurrentlyOpen =
-    groups.length > 0 &&
+    (groups.length > 0 || !!spotlightHtml) &&
     groups.every((g) =>
       q || focusId
         ? true
@@ -3187,61 +3390,24 @@ function renderRollupList() {
       </div>`
     : "";
 
-  const clustersHtml = groups.length
-    ? groups
-        .map((g) => {
-          g.edges.sort((a, b) => {
-            const aPos = Number(a.weight) >= 0 ? 0 : 1;
-            const bPos = Number(b.weight) >= 0 ? 0 : 1;
-            if (aPos !== bPos) return aPos - bPos;
-            const magDiff = Math.abs(Number(b.weight)) - Math.abs(Number(a.weight));
-            if (Math.abs(magDiff) > 1e-6) return magDiff;
-            const sa = orderIdx[a.source_id] ?? 99999;
-            const sb = orderIdx[b.source_id] ?? 99999;
-            if (sa !== sb) return sa - sb;
-            return String(a.source_name || "").localeCompare(String(b.source_name || ""));
-          });
-          const tColor = (g.target && g.target.color) || "var(--muted)";
-          const tBadge =
-            g.target && g.target.kind !== "neutral"
-              ? `<span class="badge ${esc(kindBadgeClass(g.target))}">${esc(kindBadgeText(g.target))}</span>`
-              : "";
-          const posCnt = g.edges.filter((e) => Number(e.weight) >= 0).length;
-          const negCnt = g.edges.length - posCnt;
-          const tKind = (g.target && g.target.kind) || "neutral";
-          const posCls = tKind === "max" ? "neg" : tKind === "min" ? "pos" : "muted";
-          const negCls = tKind === "max" ? "pos" : tKind === "min" ? "neg" : "muted";
-          const countSummary = [
-            posCnt ? `<span class="${posCls}">+${posCnt}</span>` : "",
-            negCnt ? `<span class="${negCls}">−${negCnt}</span>` : "",
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          const isOpen =
-            q || focusId
-              ? true
-              : state.routeClustersAllOpen !== null
-                ? state.routeClustersAllOpen
-                : autoOpen || state.openRouteClusters.has(g.target_id);
-          const rowsHtml = g.edges
-            .map((e) => {
-              const srcH = habitById[e.source_id];
-              const sColor = (srcH && srcH.color) || "var(--muted)";
-              return `
-          <div class="route-cluster-row">
-            <div class="row-inline" style="min-width:0;">
-              <span class="ev-dot" style="background:${esc(sColor)}"></span>
-              <strong>${esc(e.source_name)}</strong>
-              <span class="chip ${edgeValenceChipClass(e.weight, tKind)}">${e.weight >= 0 ? "+" : ""}${fmtNum(e.weight)}</span>
-            </div>
-            <div class="row-inline">
-              <button class="btn ghost sm" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">Edit</button>
-              <button class="btn ghost sm" data-del-edge="${e.id}" title="${esc(t("del_title"))}">✕</button>
-            </div>
-          </div>`;
-            })
-            .join("");
-          return `
+  const otherClustersHtml = groups
+    .map((g) => {
+      sortEdgeList(g.edges);
+      const tColor = (g.target && g.target.color) || "var(--muted)";
+      const tBadge =
+        g.target && g.target.kind !== "neutral"
+          ? `<span class="badge ${esc(kindBadgeClass(g.target))}">${esc(kindBadgeText(g.target))}</span>`
+          : "";
+      const tKind = (g.target && g.target.kind) || "neutral";
+      const countSummary = renderCountSummary(g.edges, tKind);
+      const isOpen =
+        q || focusId
+          ? true
+          : state.routeClustersAllOpen !== null
+            ? state.routeClustersAllOpen
+            : autoOpen || state.openRouteClusters.has(g.target_id);
+      const rowsHtml = g.edges.map((e) => renderEdgeRow(e, "in")).join("");
+      return `
       <details class="route-cluster" data-route-target="${esc(g.target_id)}"${isOpen ? " open" : ""}>
         <summary class="route-cluster-head">
           <div class="row-inline" style="min-width:0;">
@@ -3255,11 +3421,15 @@ function renderRollupList() {
         </summary>
         <div class="route-cluster-items">${rowsHtml}</div>
       </details>`;
-        })
-        .join("")
-    : `<div class="muted sm-text">${esc(
-        focusHabit ? t("route_no_edges_for", { name: focusHabit.name }) : t("route_no_match")
-      )}</div>`;
+    })
+    .join("");
+
+  const clustersHtml =
+    spotlightHtml || otherClustersHtml
+      ? spotlightHtml + otherClustersHtml
+      : `<div class="muted sm-text">${esc(
+          focusHabit ? t("route_no_edges_for", { name: focusHabit.name }) : t("route_no_match")
+        )}</div>`;
 
   // Preserve search focus & caret when filtering live
   const wasFocused = document.activeElement && document.activeElement.id === "route-filter-input";
@@ -3269,8 +3439,13 @@ function renderRollupList() {
     const inp = $("#route-filter-input");
     if (inp) {
       inp.focus();
-      if (selStart != null) inp.setSelectionRange(selStart, selStart);
-      routeAcIdx = renderFilterAutocomplete("#route-filter-input", "#route-filter-ac", "routes", -1);
+      if (selStart != null && !keepAcClosed) inp.setSelectionRange(selStart, selStart);
+      if (keepAcClosed) {
+        routeAcIdx = -1;
+        hideFilterAutocomplete("#route-filter-ac");
+      } else {
+        routeAcIdx = renderFilterAutocomplete("#route-filter-input", "#route-filter-ac", "routes", -1);
+      }
     }
   }
 }
@@ -3441,7 +3616,14 @@ function renderHabitColorSwatches() {
   if (!qcColorDirty) syncQuickCreateColor(finalSwatches[0]);
 }
 
-function syncRollupExistingMatch({ autofill = false } = {}) {
+function highlightActiveRollupRow() {
+  const activeId = String($("#rf-edit-id")?.value || "");
+  $$("#rollup-list .route-cluster-row[data-edit-rollup]").forEach((row) => {
+    row.classList.toggle("is-editing", Boolean(activeId && row.dataset.editRollup === activeId));
+  });
+}
+
+function syncRollupExistingMatch({ autofill = false, resetMissing = false } = {}) {
   const hint = $("#rf-existing-hint");
   const saveBtn = $("#btn-save-rollup");
   const editId = $("#rf-edit-id")?.value;
@@ -3469,6 +3651,10 @@ function syncRollupExistingMatch({ autofill = false } = {}) {
     }
     if (saveBtn) saveBtn.textContent = t("btn_update");
   } else {
+    if (resetMissing) {
+      if ($("#rf-sign")) $("#rf-sign").value = "1";
+      if ($("#rf-weight")) $("#rf-weight").value = "1";
+    }
     if (hint) hint.classList.add("hidden");
     if (saveBtn) saveBtn.textContent = t("btn_connect");
   }
@@ -3477,12 +3663,15 @@ function syncRollupExistingMatch({ autofill = false } = {}) {
 function resetRollupForm() {
   const idEl = $("#rf-edit-id");
   if (idEl) idEl.value = "";
+  const signEl = $("#rf-sign");
+  if (signEl) signEl.value = "1";
   const wEl = $("#rf-weight");
   if (wEl) wEl.value = "1";
   const saveBtn = $("#btn-save-rollup");
   if (saveBtn) saveBtn.textContent = t("btn_connect");
   const cancelBtn = $("#btn-cancel-rollup");
   if (cancelBtn) cancelBtn.classList.add("hidden");
+  highlightActiveRollupRow();
   syncRollupExistingMatch({ autofill: true });
 }
 
@@ -3497,6 +3686,11 @@ function populateRollupForm(edge) {
   $("#btn-cancel-rollup").classList.remove("hidden");
   const hint = $("#rf-existing-hint");
   if (hint) hint.classList.add("hidden");
+  highlightActiveRollupRow();
+  const form = $("#rollup-form");
+  if (form && typeof form.scrollIntoView === "function") {
+    form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
   $("#rf-weight").focus();
   $("#rf-weight").select();
 }
@@ -3629,6 +3823,78 @@ function renderHabitNameMatches(opts = {}) {
 function buildFilterSuggestions(query, mode = "today") {
   const q = String(query || "").trim().toLowerCase();
   const list = state.habits || [];
+  if (mode === "routes") {
+    const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
+    const habitById = {};
+    for (const h of list) habitById[h.id] = h;
+    for (const h of state.archivedHabits || []) {
+      if (!habitById[h.id]) habitById[h.id] = h;
+    }
+    const edgeCountByHabit = new Map();
+    for (const e of rollups) {
+      edgeCountByHabit.set(e.source_id, (edgeCountByHabit.get(e.source_id) || 0) + 1);
+      edgeCountByHabit.set(e.target_id, (edgeCountByHabit.get(e.target_id) || 0) + 1);
+    }
+
+    const habItems = [];
+    const seenH = new Set();
+    for (const h of list) {
+      const cnt = edgeCountByHabit.get(h.id) || 0;
+      if (!cnt) continue;
+      const low = String(h.name || "").toLowerCase();
+      if (!q || low.includes(q)) {
+        const k = `h:${low}`;
+        if (seenH.has(k)) continue;
+        seenH.add(k);
+        const rank = q ? (low === q ? 0 : low.startsWith(q) ? 1 : 2) : 2;
+        habItems.push({
+          kind: "habit",
+          label: h.name,
+          value: h.name,
+          color: h.color,
+          meta: cnt === 1 ? t("route_rules_one") : t("route_rules_many", { n: cnt }),
+          rank,
+          cnt,
+        });
+      }
+    }
+    habItems.sort((a, b) => a.rank - b.rank || b.cnt - a.cnt || a.label.localeCompare(b.label));
+
+    const edgeItems = [];
+    for (const e of rollups) {
+      const sName = String(e.source_name || (habitById[e.source_id] && habitById[e.source_id].name) || e.source_id);
+      const dName = String(e.target_name || (habitById[e.target_id] && habitById[e.target_id].name) || e.target_id);
+      const sLow = sName.toLowerCase();
+      const dLow = dName.toLowerCase();
+      const pairHay = `${sLow} ${dLow} ${sLow} -> ${dLow} ${sLow} → ${dLow}`;
+      if (q && !sLow.includes(q) && !dLow.includes(q) && !pairHay.includes(q)) continue;
+      const dstH = habitById[e.target_id];
+      const srcH = habitById[e.source_id];
+      const tKind = (dstH && dstH.kind) || "neutral";
+      const w = Number(e.weight || 0);
+      const exactSide = q && (sLow === q || dLow === q);
+      const startsSide = q && (sLow.startsWith(q) || dLow.startsWith(q));
+      const rank = q ? (exactSide ? 0 : startsSide ? 1 : 2) : 2;
+      edgeItems.push({
+        kind: "edge",
+        edgeId: e.id,
+        label: `${sName} → ${dName}`,
+        value: `${sName} → ${dName}`,
+        color: (srcH && srcH.color) || "var(--muted)",
+        targetColor: (dstH && dstH.color) || "var(--muted)",
+        meta: `${w >= 0 ? "+" : ""}${fmtNum(w)}`,
+        metaCls: edgeValenceChipClass(w, tKind),
+        mag: Math.abs(w),
+        rank,
+      });
+    }
+    edgeItems.sort((a, b) => a.rank - b.rank || b.mag - a.mag || a.label.localeCompare(b.label));
+
+    const topHabits = habItems.slice(0, q ? 3 : 4);
+    const maxEdges = q ? 10 : 6;
+    return [...topHabits, ...edgeItems.slice(0, maxEdges)];
+  }
+
   const items = [];
   const seen = new Set();
   for (const h of list) {
@@ -3695,24 +3961,38 @@ function renderFilterAutocomplete(inputSel, boxSel, mode, activeIdxRef, opts = {
     return -1;
   }
   const items = buildFilterSuggestions(q, mode);
-  // Hide if single exact match already equals current input value
-  if (!items.length || (items.length === 1 && items[0].value.toLowerCase() === q.toLowerCase())) {
+  // Hide if single exact non-edge match already equals current input value
+  if (
+    !items.length ||
+    (items.length === 1 && items[0].kind !== "edge" && items[0].value.toLowerCase() === q.toLowerCase())
+  ) {
     box.classList.add("hidden");
     box.innerHTML = "";
     return -1;
   }
   const nextIdx = activeIdxRef >= 0 && activeIdxRef < items.length ? activeIdxRef : opts.autoSelectFirst ? 0 : -1;
   box.innerHTML = items
-    .map(
-      (it, idx) => `
+    .map((it, idx) => {
+      if (it.kind === "edge") {
+        return `
+      <button type="button" class="ac-item ac-item-edge${idx === nextIdx ? " is-active" : ""}" data-ac-edge="${esc(it.edgeId)}">
+        <span class="row-inline" style="min-width:0;gap:6px;">
+          <span class="ev-dot" style="background:${esc(it.color)}"></span>
+          <span class="ac-label">${esc(it.label)}</span>
+          <span class="ev-dot" style="background:${esc(it.targetColor)}"></span>
+        </span>
+        <span class="chip ${esc(it.metaCls)}">${esc(it.meta)}</span>
+      </button>`;
+      }
+      return `
       <button type="button" class="ac-item${idx === nextIdx ? " is-active" : ""}" data-ac-val="${esc(it.value)}">
         <span class="row-inline" style="min-width:0;gap:7px;">
           <span class="ev-dot" style="background:${esc(it.color)}"></span>
           <span class="ac-label">${esc(it.label)}</span>
         </span>
         <span class="ac-meta mono">${esc(it.meta)}</span>
-      </button>`
-    )
+      </button>`;
+    })
     .join("");
   box.classList.remove("hidden");
   return nextIdx;
@@ -3927,18 +4207,10 @@ function pickDefaultRouteTarget(sourceId) {
 
 function syncEdgeSourceToHabit(habitId) {
   if (!habitId || state.habits.length < 2) return;
-  const rfSrc = $("#rf-source");
-  const rfDst = $("#rf-target");
-  if (rfSrc && rfDst) {
-    rfSrc.value = habitId;
-    if (!rfDst.value || rfDst.value === habitId) rfDst.value = pickDefaultRouteTarget(habitId);
-  }
-  const hSrc = $("#hyp-source");
-  const hDst = $("#hyp-target");
-  if (hSrc && hDst) {
-    hSrc.value = habitId;
-    if (!hDst.value || hDst.value === habitId) hDst.value = pickDefaultRouteTarget(habitId);
-  }
+  const validIds = new Set((state.habits || []).map((h) => h.id));
+  if (!validIds.has(habitId)) return;
+  const pair = findStrongestRollupPair(habitId, validIds);
+  applyRoutingPairSelection(pair.src, pair.dst, { openCluster: false });
 }
 
 function populateHabitForm(habitId, opts = {}) {
@@ -7153,10 +7425,16 @@ function bindEvents() {
       }
       if ((e.key === "Enter" || e.key === "Tab") && items.length && routeAcIdx >= 0 && items[routeAcIdx]) {
         e.preventDefault();
-        const val = items[routeAcIdx].dataset.acVal || "";
+        const chosen = items[routeAcIdx];
+        if (chosen.dataset.acEdge) {
+          const edge = (state.edges || []).find((x) => String(x.id) === String(chosen.dataset.acEdge));
+          hideFilterAutocomplete("#route-filter-ac");
+          if (edge) populateRollupForm(edge);
+          return;
+        }
+        const val = chosen.dataset.acVal || "";
         state.routeFilterQuery = val;
-        hideFilterAutocomplete("#route-filter-ac");
-        renderRollupList();
+        renderRollupList({ keepAcClosed: true });
         return;
       }
       if (e.key === "Escape") {
@@ -7164,17 +7442,24 @@ function bindEvents() {
           hideFilterAutocomplete("#route-filter-ac");
         } else if (state.routeFilterQuery) {
           state.routeFilterQuery = "";
-          renderRollupList();
+          renderRollupList({ keepAcClosed: true });
         }
       }
     });
     rollupListEl.addEventListener("mousedown", (e) => {
+      const edgeItem = e.target.closest("#route-filter-ac .ac-item[data-ac-edge]");
+      if (edgeItem) {
+        e.preventDefault();
+        const edge = (state.edges || []).find((x) => String(x.id) === String(edgeItem.dataset.acEdge));
+        hideFilterAutocomplete("#route-filter-ac");
+        if (edge) populateRollupForm(edge);
+        return;
+      }
       const item = e.target.closest("#route-filter-ac .ac-item[data-ac-val]");
       if (!item) return;
       e.preventDefault();
       state.routeFilterQuery = item.dataset.acVal || "";
-      hideFilterAutocomplete("#route-filter-ac");
-      renderRollupList();
+      renderRollupList({ keepAcClosed: true });
     });
     rollupListEl.addEventListener("click", (e) => {
       if (e.target && e.target.id === "btn-clear-graph-focus") {

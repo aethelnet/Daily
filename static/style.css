@@ -719,8 +719,24 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
   gap: 8px;
   padding: 6px 11px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  transition: background 120ms ease;
+}
+.route-cluster-row.is-clickable {
+  cursor: pointer;
+}
+.route-cluster-row.is-clickable:hover {
+  background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface-2));
+}
+.route-cluster-row.is-editing {
+  background: color-mix(in srgb, var(--accent-soft) 80%, var(--surface-2));
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 .route-cluster-row:last-child { border-bottom: none; }
+.ac-item-edge .chip {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 1px 6px;
+}
 
 /* ==================== INTERACTIVE FORCE GRAPH ==================== */
 .graph-panel {
