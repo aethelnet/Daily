@@ -2746,6 +2746,61 @@ async function loadSetup(editId = null, opts = {}) {
   state.settings = data.settings || {};
   renderSetup(pairInfo, e2eeInfo);
   if (editId) populateHabitForm(editId, { scroll: !opts.skipScroll });
+  prefillRoutingFromTodayFocus(editId);
+}
+
+function prefillRoutingFromTodayFocus(editId = null) {
+  const habits = state.habits || [];
+  if (habits.length < 2) return;
+  const validIds = new Set(habits.map((h) => h.id));
+  const toggled = (state.toggledFocus || []).filter((id) => validIds.has(id));
+  const validEdit = editId && validIds.has(editId) ? editId : null;
+  if (!toggled.length && !validEdit) return;
+
+  const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
+  const findRollup = (a, b) => rollups.find((e) => e.source_id === a && e.target_id === b) || null;
+  const strongestConnectedFor = (id) => {
+    const out = rollups
+      .filter((e) => e.source_id === id && validIds.has(e.target_id))
+      .sort((a, b) => Math.abs(Number(b.weight || 0)) - Math.abs(Number(a.weight || 0)));
+    if (out.length) return { src: id, dst: out[0].target_id };
+    const inc = rollups
+      .filter((e) => e.target_id === id && validIds.has(e.source_id))
+      .sort((a, b) => Math.abs(Number(b.weight || 0)) - Math.abs(Number(a.weight || 0)));
+    if (inc.length) return { src: inc[0].source_id, dst: id };
+    return { src: id, dst: pickDefaultRouteTarget(id) };
+  };
+
+  let srcId = null;
+  let dstId = null;
+  if (toggled.length >= 2) {
+    const a = validEdit || toggled[0];
+    const b = toggled.find((id) => id !== a) || toggled[1];
+    if (findRollup(a, b)) { srcId = a; dstId = b; }
+    else if (findRollup(b, a)) { srcId = b; dstId = a; }
+    else { srcId = a; dstId = b; }
+  } else if (toggled.length === 1) {
+    const a = toggled[0];
+    if (validEdit && validEdit !== a) {
+      if (findRollup(a, validEdit) && !findRollup(validEdit, a)) { srcId = a; dstId = validEdit; }
+      else { srcId = validEdit; dstId = a; }
+    } else {
+      ({ src: srcId, dst: dstId } = strongestConnectedFor(a));
+    }
+  } else if (validEdit) {
+    ({ src: srcId, dst: dstId } = strongestConnectedFor(validEdit));
+  }
+
+  if (!srcId || !dstId || srcId === dstId) return;
+  if ($("#rf-source")) $("#rf-source").value = srcId;
+  if ($("#rf-target")) $("#rf-target").value = dstId;
+  if ($("#hyp-source")) $("#hyp-source").value = srcId;
+  if ($("#hyp-target")) $("#hyp-target").value = dstId;
+  syncRollupExistingMatch({ autofill: true });
+  if (state.openRouteClusters && dstId) {
+    state.openRouteClusters.add(dstId);
+    renderRollupList();
+  }
 }
 
 function formatAnchorBadge(h) {
