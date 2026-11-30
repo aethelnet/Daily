@@ -1114,7 +1114,10 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
 
     @app.get("/")
     def index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(
+            STATIC_DIR / "index.html",
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
 
     @app.get("/manifest.webmanifest")
     def manifest() -> FileResponse:
@@ -1122,7 +1125,11 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
 
     @app.get("/sw.js")
     def service_worker() -> FileResponse:
-        return FileResponse(STATIC_DIR / "sw.js", media_type="application/javascript")
+        return FileResponse(
+            STATIC_DIR / "sw.js",
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
 
     @app.get("/icon.svg")
     def icon() -> FileResponse:

@@ -2985,6 +2985,10 @@ function syncPeriodWindowUI(win) {
   $$("[data-period-window]").forEach((b) => {
     b.classList.toggle("active", b.dataset.periodWindow === eff);
   });
+  const wkOpt = $("#hf-period option[value='week']");
+  const moOpt = $("#hf-period option[value='month']");
+  if (wkOpt) wkOpt.textContent = eff === "calendar" ? t("opt_per_week_cal") : t("opt_per_week");
+  if (moOpt) moOpt.textContent = eff === "calendar" ? t("opt_per_month_cal") : t("opt_per_month");
 }
 
 function renderLanPairingPanel(pairInfo) {
