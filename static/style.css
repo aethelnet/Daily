@@ -726,7 +726,7 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
 .habit-group-head:hover { background: var(--surface-hover); }
 .habit-group[open] > .habit-group-head { border-bottom: 1px solid var(--border); }
 .habit-group.is-dragging > .habit-group-head { cursor: grabbing; touch-action: none; }
-.retro-group { margin-bottom: 6px; }
+.retro-group { flex-shrink: 0; }
 .retro-group-head { cursor: pointer; padding: 6px 10px; }
 .retro-group-items { padding: 6px; display: flex; flex-direction: column; gap: 6px; }
 .group-dissolve-btn {
@@ -2234,7 +2234,7 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
 .sm-card { max-width: 400px; }
 
 .retro-windows { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
-.retro-rows { display: flex; flex-direction: column; gap: 6px; max-height: 44vh; overflow-y: auto; }
+.retro-rows { display: flex; flex-direction: column; gap: 6px; max-height: 48vh; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
 .retro-row {
   display: flex;
   align-items: center;
@@ -2244,6 +2244,7 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg);
+  flex-shrink: 0;
 }
 .retro-row.has-val { border-color: var(--accent); background: var(--accent-soft); }
 .stepper { display: flex; align-items: center; gap: 6px; }
