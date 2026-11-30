@@ -1304,7 +1304,7 @@ function renderToday(data) {
   } else {
     empty.classList.add("hidden");
 
-    // Helper: in "Eigene Reihenfolge", render crisp full-width group dividers whenever groups exist (persists even when cards are toggled!)
+    // Helper: in "Eigene Reihenfolge", render crisp full-width group dividers whenever groups exist (named groups always above "Ohne Gruppe"!)
     const renderGroupedGridItems = (items, getHabit, renderItem) => {
       if (!items.length) return "";
       const hasAnyGroup = !isSmart && items.some((it) => {
@@ -1312,19 +1312,30 @@ function renderToday(data) {
         return h && String(h.group_name || "").trim() !== "";
       });
       if (!hasAnyGroup) return items.map(renderItem).join("");
-      const out = [];
-      let prevGroup = null;
+      const namedBuckets = new Map();
+      const ungrouped = [];
       for (const it of items) {
         const h = getHabit(it);
         const g = h ? String(h.group_name || "").trim() : "";
-        if (g !== prevGroup) {
-          const lbl = g || t("habit_group_ungrouped");
-          out.push(
-            `<div class="today-group-divider" data-today-group="${esc(g)}"><span class="today-group-title">${esc(lbl)}</span><span class="today-group-line" aria-hidden="true"></span></div>`
-          );
-          prevGroup = g;
+        if (!g) {
+          ungrouped.push(it);
+        } else {
+          if (!namedBuckets.has(g)) namedBuckets.set(g, []);
+          namedBuckets.get(g).push(it);
         }
-        out.push(renderItem(it));
+      }
+      const out = [];
+      for (const [g, arr] of namedBuckets.entries()) {
+        out.push(
+          `<div class="today-group-divider" data-today-group="${esc(g)}"><span class="today-group-title">${esc(g)}</span><span class="today-group-line" aria-hidden="true"></span></div>`
+        );
+        arr.forEach((it) => out.push(renderItem(it)));
+      }
+      if (ungrouped.length) {
+        out.push(
+          `<div class="today-group-divider" data-today-group=""><span class="today-group-title">${esc(t("habit_group_ungrouped"))}</span><span class="today-group-line" aria-hidden="true"></span></div>`
+        );
+        ungrouped.forEach((it) => out.push(renderItem(it)));
       }
       return out.join("");
     };
@@ -2906,45 +2917,126 @@ function renderMoodModal() {
   }
 }
 
+function buildOrderedHabitBuckets(habits) {
+  const namedMap = new Map();
+  const namedBuckets = [];
+  const ungrouped = [];
+  for (const h of habits || []) {
+    const g = String(h.group_name || "").trim();
+    if (!g) {
+      ungrouped.push(h);
+      continue;
+    }
+    if (!namedMap.has(g)) {
+      const b = { key: g, habits: [] };
+      namedMap.set(g, b);
+      namedBuckets.push(b);
+    }
+    namedMap.get(g).habits.push(h);
+  }
+  if (ungrouped.length) namedBuckets.push({ key: "", habits: ungrouped });
+  return namedBuckets;
+}
+
 function renderRetroRows() {
   const box = $("#retro-rows");
+  const qInp = $("#retro-new-habit");
+  const createBtn = $("#btn-retro-create");
+  const rawQ = qInp ? qInp.value.trim() : "";
+  const ql = rawQ.toLowerCase();
+
+  const exactMatch = rawQ
+    ? state.habits.find((h) => String(h.name || "").trim().toLowerCase() === ql)
+    : null;
+  if (createBtn) {
+    if (!rawQ || exactMatch) {
+      createBtn.classList.add("hidden");
+    } else {
+      createBtn.textContent = t("retro_create_btn", { name: rawQ.length > 26 ? `${rawQ.slice(0, 25)}…` : rawQ });
+      createBtn.classList.remove("hidden");
+    }
+  }
+
+  const renderOneRetroRow = (h) => {
+    const val = state.retroAmounts[h.id];
+    const hasVal = val !== undefined && val !== "" && Number(val) !== 0;
+    if (h.kind === "measure") {
+      const ph = h.last_value != null ? String(h.last_value) : h.unit || t("measure_input_ph");
+      return `
+      <div class="retro-row ${hasVal ? "has-val" : ""}">
+        <div class="row-inline">
+          <span class="ev-dot" style="background:${esc(h.color)}"></span>
+          <strong>${esc(h.name)}</strong>
+          <span class="muted mono sm-text">${esc(h.unit || "Ø")}</span>
+        </div>
+        <div class="stepper">
+          <input type="text" inputmode="decimal" class="retro-measure-inp mono" data-rmeas="${esc(h.id)}" value="${hasVal ? esc(String(val)) : ""}" placeholder="${esc(ph)}" />
+        </div>
+      </div>`;
+    }
+    const numVal = Number(val || 0);
+    return `
+    <div class="retro-row ${numVal !== 0 ? "has-val" : ""}">
+      <div class="row-inline">
+        <span class="ev-dot" style="background:${esc(h.color)}"></span>
+        <strong>${esc(h.name)}</strong>
+        <span class="muted mono sm-text">${esc(h.unit)}</span>
+      </div>
+      <div class="stepper">
+        <button type="button" class="btn ghost sm" data-rstep="${esc(h.id)}" data-d="-1">−</button>
+        <span class="stepper-val">${numVal > 0 ? "+" + fmtNum(numVal) : fmtNum(numVal)}</span>
+        <button type="button" class="btn primary sm" data-rstep="${esc(h.id)}" data-d="1">+</button>
+      </div>
+    </div>`;
+  };
+
   if (!state.habits.length) {
     box.innerHTML = `<div class="muted sm-text">${esc(t("retro_empty"))}</div>`;
   } else {
-    box.innerHTML = state.habits
-      .map((h) => {
-        const val = state.retroAmounts[h.id];
-        const hasVal = val !== undefined && val !== "" && Number(val) !== 0;
-        if (h.kind === "measure") {
-          const ph = h.last_value != null ? String(h.last_value) : h.unit || t("measure_input_ph");
-          return `
-          <div class="retro-row ${hasVal ? "has-val" : ""}">
-            <div class="row-inline">
-              <span class="ev-dot" style="background:${esc(h.color)}"></span>
-              <strong>${esc(h.name)}</strong>
-              <span class="muted mono sm-text">${esc(h.unit || "Ø")}</span>
-            </div>
-            <div class="stepper">
-              <input type="text" inputmode="decimal" class="retro-measure-inp mono" data-rmeas="${esc(h.id)}" value="${hasVal ? esc(String(val)) : ""}" placeholder="${esc(ph)}" />
-            </div>
-          </div>`;
-        }
-        const numVal = Number(val || 0);
-        return `
-        <div class="retro-row ${numVal !== 0 ? "has-val" : ""}">
-          <div class="row-inline">
-            <span class="ev-dot" style="background:${esc(h.color)}"></span>
-            <strong>${esc(h.name)}</strong>
-            <span class="muted mono sm-text">${esc(h.unit)}</span>
-          </div>
-          <div class="stepper">
-            <button type="button" class="btn ghost sm" data-rstep="${esc(h.id)}" data-d="-1">−</button>
-            <span class="stepper-val">${numVal > 0 ? "+" + fmtNum(numVal) : fmtNum(numVal)}</span>
-            <button type="button" class="btn primary sm" data-rstep="${esc(h.id)}" data-d="1">+</button>
-          </div>
-        </div>`;
-      })
-      .join("");
+    const filtered = ql
+      ? state.habits.filter(
+          (h) =>
+            String(h.name || "").toLowerCase().includes(ql) ||
+            String(h.group_name || "").toLowerCase().includes(ql)
+        )
+      : state.habits;
+
+    if (!filtered.length) {
+      box.innerHTML = `<div class="muted sm-text">${esc(t("retro_search_empty"))}</div>`;
+    } else {
+      const hasAnyGroup = state.habits.some((h) => String(h.group_name || "").trim() !== "");
+      if (!hasAnyGroup) {
+        box.innerHTML = filtered.map(renderOneRetroRow).join("");
+      } else {
+        const buckets = buildOrderedHabitBuckets(filtered);
+        box.innerHTML = buckets
+          .map((b) => {
+            const isOpen = !!ql || !state.closedHabitGroups.has(b.key);
+            const label = b.key ? b.key : t("habit_group_ungrouped");
+            const pickedInGroup = b.habits.filter((h) => {
+              const v = state.retroAmounts[h.id];
+              return v !== undefined && v !== "" && Number.isFinite(Number(v)) && Number(v) !== 0;
+            }).length;
+            return `
+            <details class="habit-group retro-group" data-habit-group="${esc(b.key)}"${isOpen ? " open" : ""}>
+              <summary class="habit-group-head retro-group-head">
+                <span class="row-inline" style="min-width:0;">
+                  <span class="route-caret"></span>
+                  <strong>${esc(label)}</strong>
+                </span>
+                <span class="row-inline" style="gap:6px;">
+                  ${pickedInGroup ? `<span class="chip pos-chip">${esc(t("retro_group_picked", { n: pickedInGroup }))}</span>` : ""}
+                  <span class="muted mono sm-text">${b.habits.length}</span>
+                </span>
+              </summary>
+              <div class="habit-group-items retro-group-items">
+                ${b.habits.map(renderOneRetroRow).join("")}
+              </div>
+            </details>`;
+          })
+          .join("");
+      }
+    }
   }
   const chosen = Object.entries(state.retroAmounts).filter(([, v]) => v !== "" && v != null && Number.isFinite(Number(v)) && Number(v) !== 0);
   const sumText = chosen.length
@@ -3279,22 +3371,15 @@ function renderSetupHabitList() {
     return;
   }
 
-  // Group habits in order of first appearance (each group is a collapsible, draggable block!)
-  const bucketMap = new Map();
-  const buckets = [];
-  for (const h of state.habits) {
-    const g = String(h.group_name || "").trim();
-    if (!bucketMap.has(g)) {
-      const b = { key: g, habits: [] };
-      bucketMap.set(g, b);
-      buckets.push(b);
-    }
-    bucketMap.get(g).habits.push(h);
-  }
+  // Named groups always render cleanly above "Ohne Gruppe" (each group is collapsible & draggable!)
+  const buckets = buildOrderedHabitBuckets(state.habits);
   list.innerHTML = buckets
     .map((b) => {
       const isOpen = !state.closedHabitGroups.has(b.key);
       const label = b.key ? b.key : t("habit_group_ungrouped");
+      const dissolveBtn = b.key
+        ? `<button type="button" class="group-dissolve-btn" data-dissolve-group="${esc(b.key)}" title="${esc(t("group_dissolve_title"))}" aria-label="${esc(t("group_dissolve_title"))}">×</button>`
+        : "";
       return `
       <details class="habit-group" data-habit-group="${esc(b.key)}"${isOpen ? " open" : ""}>
         <summary class="habit-group-head" title="${esc(t("drag_reorder_title"))}">
@@ -3302,7 +3387,10 @@ function renderSetupHabitList() {
             <span class="route-caret"></span>
             <strong>${esc(label)}</strong>
           </span>
-          <span class="muted mono sm-text">${b.habits.length}</span>
+          <span class="row-inline" style="gap:6px;">
+            <span class="muted mono sm-text">${b.habits.length}</span>
+            ${dissolveBtn}
+          </span>
         </summary>
         <div class="habit-group-items" data-group-container="${esc(b.key)}">
           ${b.habits.map(rowHtml).join("")}
@@ -6275,6 +6363,10 @@ function bindEvents() {
     }
   });
   $("#retro-modal").addEventListener("input", (e) => {
+    if (e.target && e.target.id === "retro-new-habit") {
+      renderRetroRows();
+      return;
+    }
     const inp = e.target.closest("[data-rmeas]");
     if (!inp) return;
     const id = inp.dataset.rmeas;
@@ -6295,10 +6387,36 @@ function bindEvents() {
           .join(" · ")
       : t("retro_pick_hint");
   });
+  $("#retro-rows").addEventListener(
+    "toggle",
+    (e) => {
+      const det = e.target;
+      if (!det || !det.matches || !det.matches("details.retro-group")) return;
+      if (($("#retro-new-habit")?.value || "").trim()) return;
+      const gKey = det.dataset.habitGroup ?? "";
+      if (det.open) state.closedHabitGroups.delete(gKey);
+      else state.closedHabitGroups.add(gKey);
+    },
+    true
+  );
   $("#retro-inline-add").addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = $("#retro-new-habit").value.trim();
     if (!name) return;
+    const existing = state.habits.find((h) => String(h.name || "").trim().toLowerCase() === name.toLowerCase());
+    if (existing) {
+      if (existing.kind === "measure") {
+        const inp = $(`#retro-rows [data-rmeas="${CSS.escape(existing.id)}"]`);
+        if (inp) inp.focus();
+      } else {
+        const step = habitTapStep(existing);
+        state.retroAmounts[existing.id] = Math.round(((state.retroAmounts[existing.id] || 0) + step) * 1000) / 1000;
+        $("#retro-new-habit").value = "";
+        renderRetroRows();
+        toast(`+${fmtNum(step)} ${existing.name}`);
+      }
+      return;
+    }
     try {
       const created = await api("/api/habits", {
         method: "POST",
@@ -6885,7 +7003,36 @@ function bindEvents() {
   });
   $("#btn-cancel-edit").addEventListener("click", resetHabitForm);
   const setupList = $("#setup-habit-list");
-  setupList.addEventListener("click", (e) => {
+  setupList.addEventListener("click", async (e) => {
+    const disBtn = e.target.closest("[data-dissolve-group]");
+    if (disBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const grpName = disBtn.dataset.dissolveGroup;
+      if (!grpName) return;
+      const groupUpdates = {};
+      for (const h of state.habits) {
+        if (String(h.group_name || "").trim() === grpName) groupUpdates[h.id] = "";
+      }
+      if (!Object.keys(groupUpdates).length) return;
+      try {
+        await api("/api/habits/reorder", {
+          method: "POST",
+          body: JSON.stringify({
+            habit_ids: state.habits.map((h) => h.id),
+            group_updates: groupUpdates,
+          }),
+        });
+        state.habits = state.habits.map((h) => (Object.prototype.hasOwnProperty.call(groupUpdates, h.id) ? { ...h, group_name: "" } : h));
+        state.closedHabitGroups.delete(grpName);
+        renderSetupHabitList();
+        renderHabitGroupChips();
+        toast(t("group_dissolved", { name: grpName }));
+      } catch (err) {
+        toast(t("err_prefix", { msg: err.message }));
+      }
+      return;
+    }
     if (state._justDraggedHabitGroup && e.target.closest(".habit-group-head")) {
       e.preventDefault();
       return;
@@ -7491,15 +7638,33 @@ function bindEvents() {
       reminder_time: $("#hf-rem-time").value.trim(),
       reminder_days: getReminderDaysCSV(),
     };
+    const existingGroupsLower = new Set(
+      state.habits.map((h) => String(h.group_name || "").trim().toLowerCase()).filter(Boolean)
+    );
+    const isBrandNewGroup = !!payload.group_name && !existingGroupsLower.has(payload.group_name.toLowerCase());
     try {
+      let savedId = id;
       if (id) {
         await api(`/api/habits/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(payload) });
         toast(t("habit_updated", { name: payload.name }));
       } else {
         delete payload.clear_target;
         delete payload.clear_block_minutes;
-        await api("/api/habits", { method: "POST", body: JSON.stringify(payload) });
+        const created = await api("/api/habits", { method: "POST", body: JSON.stringify(payload) });
+        savedId = created && created.id ? created.id : "";
         toast(t("habit_created", { name: payload.name }));
+      }
+      // Always place a brand-new named group cleanly ABOVE "Ohne Gruppe"
+      if (isBrandNewGroup && savedId) {
+        const currentIds = state.habits.map((h) => h.id).filter((x) => x !== savedId);
+        const firstUngroupedIdx = currentIds.findIndex((hid) => {
+          const hh = state.habits.find((x) => x.id === hid);
+          return !hh || !String(hh.group_name || "").trim();
+        });
+        const nextOrder = [...currentIds];
+        if (firstUngroupedIdx >= 0) nextOrder.splice(firstUngroupedIdx, 0, savedId);
+        else nextOrder.push(savedId);
+        await api("/api/habits/reorder", { method: "POST", body: JSON.stringify({ habit_ids: nextOrder }) }).catch(() => {});
       }
       rememberHabitColor(payload.color);
       resetHabitForm();

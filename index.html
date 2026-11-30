@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=108" />
+  <link rel="stylesheet" href="/static/style.css?v=109" />
 </head>
 <body>
   <header class="topbar">
@@ -696,12 +696,12 @@
         </label>
       </div>
 
-      <div id="retro-rows" class="retro-rows"></div>
-
-      <form id="retro-inline-add" class="row-inline" style="margin-top:8px;">
-        <input type="text" id="retro-new-habit" data-i18n-placeholder="retro_new_ph" placeholder="Fehlt was? Direkt neues Habit eintippen (z. B. Buch lesen)..." style="flex:1;" />
-        <button type="submit" class="btn ghost sm" data-i18n="btn_add_inline">+ Hinzufügen</button>
+      <form id="retro-inline-add" class="row-inline" style="margin-bottom:8px;">
+        <input type="search" id="retro-new-habit" data-i18n-placeholder="retro_new_ph" placeholder="Karte suchen — oder neu anlegen (z. B. Buch lesen)..." style="flex:1;" autocomplete="off" />
+        <button type="submit" id="btn-retro-create" class="btn primary sm hidden" data-i18n="btn_add_inline">+ Erstellen</button>
       </form>
+
+      <div id="retro-rows" class="retro-rows"></div>
 
       <input type="text" id="retro-note" data-i18n-placeholder="retro_note_ph" placeholder="Notiz für dich — #tags (ab 2 Tagen) fließen ins Modell..." style="margin-top:10px;width:100%;" />
       <div id="retro-tag-chips" class="tag-suggest-row hidden"></div>
@@ -960,11 +960,11 @@
   </nav>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/i18n.js?v=108"></script>
-  <script src="/static/qr.js?v=108"></script>
-  <script src="/static/local-engine.js?v=108"></script>
-  <script src="/static/e2ee-sync.js?v=108"></script>
-  <script src="/static/graph-view.js?v=108"></script>
-  <script src="/static/app.js?v=108"></script>
+  <script src="/static/i18n.js?v=109"></script>
+  <script src="/static/qr.js?v=109"></script>
+  <script src="/static/local-engine.js?v=109"></script>
+  <script src="/static/e2ee-sync.js?v=109"></script>
+  <script src="/static/graph-view.js?v=109"></script>
+  <script src="/static/app.js?v=109"></script>
 </body>
 </html>
