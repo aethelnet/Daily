@@ -91,6 +91,7 @@ def compute_note_tag_stats(
 from .db import (
     DEFAULT_DB_PATH,
     get_last_used_map,
+    get_settings,
     list_edges,
     list_events,
     list_habits,
@@ -201,8 +202,16 @@ def compute_day_summary(
     db_path: Path = DEFAULT_DB_PATH,
     override_edges: list[dict[str, Any]] | None = None,
     routing_mode: str = "observed",
+    period_window: str | None = None,
 ) -> dict[str, Any]:
     target_day = day or today_str()
+    eff_period_window = (
+        period_window
+        if period_window in {"rolling", "calendar"}
+        else (get_settings(db_path=db_path).get("period_window") or "rolling")
+    )
+    if eff_period_window not in {"rolling", "calendar"}:
+        eff_period_window = "rolling"
     all_habits = list_habits(include_archived=True, db_path=db_path)
     active_habits = [h for h in all_habits if not h.get("archived")]
     habits_by_id = {h["id"]: h for h in all_habits}
@@ -258,11 +267,18 @@ def compute_day_summary(
     has_non_daily = any((h.get("target_period") or "day") != "day" for h in active_habits)
     if has_non_daily:
         d_obj = target_d_obj
-        week_start = (d_obj - timedelta(days=d_obj.weekday())).isoformat()
-        week_end = (d_obj + timedelta(days=6 - d_obj.weekday())).isoformat()
-        month_start = d_obj.replace(day=1).isoformat()
-        next_m = (d_obj.replace(day=28) + timedelta(days=4)).replace(day=1)
-        month_end = (next_m - timedelta(days=1)).isoformat()
+        if eff_period_window == "calendar":
+            week_start = (d_obj - timedelta(days=d_obj.weekday())).isoformat()
+            week_end = (d_obj + timedelta(days=6 - d_obj.weekday())).isoformat()
+            month_start = d_obj.replace(day=1).isoformat()
+            next_m = (d_obj.replace(day=28) + timedelta(days=4)).replace(day=1)
+            month_end = (next_m - timedelta(days=1)).isoformat()
+        else:
+            # Default: honest rolling 7-day / 30-day windows ending on target_day (prevents Sun/Mon reset loopholes!)
+            week_start = (d_obj - timedelta(days=6)).isoformat()
+            week_end = d_obj.isoformat()
+            month_start = (d_obj - timedelta(days=29)).isoformat()
+            month_end = d_obj.isoformat()
 
         week_direct: dict[str, float] = {h["id"]: 0.0 for h in all_habits}
         week_counts: dict[str, int] = {h["id"]: 0 for h in all_habits}
@@ -383,6 +399,7 @@ def compute_day_summary(
     return {
         "day": target_day,
         "routing_mode": routing_mode,
+        "period_window": eff_period_window,
         "active_edges": [e for e in edges if e["relation_type"] == "rollup" and e["source_id"] in active_ids and e["target_id"] in active_ids],
         "habits": cards,
         "events": day_events,

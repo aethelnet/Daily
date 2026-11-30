@@ -1427,6 +1427,40 @@ class TestDailyCore(unittest.TestCase):
         self.assertFalse(synced_tasks[fund["id"]]["is_blocked"])
         self.assertEqual(get_settings(other_db).get("task_nudges_enabled"), "0")
 
+    def test_period_window_rolling_default_vs_calendar_switch(self) -> None:
+        app = create_app(db_path=self.db, enable_nudge_loop=False)
+        client = TestClient(app)
+
+        # Weekly max limit (e.g. max 2 per week)
+        lim = client.post(
+            "/api/habits",
+            json={"name": "Abend-Limit", "kind": "max", "target": 2, "target_period": "week"},
+        ).json()
+        # Log 2 on Sunday 2026-11-29 and 1 on Monday 2026-11-30
+        client.post("/api/events", json={"habit_id": lim["id"], "amount": 2, "occurred_at": "2026-11-29T20:00:00"})
+        client.post("/api/events", json={"habit_id": lim["id"], "amount": 1, "occurred_at": "2026-11-30T10:00:00"})
+
+        # 1. Default = rolling 7 days -> Monday sees Sunday + Monday = 3 (exceeded, no Monday loophole!)
+        t_roll = client.get("/api/today?day=2026-11-30").json()
+        self.assertEqual(t_roll["period_window"], "rolling")
+        card_roll = next(h for h in t_roll["habits"] if h["id"] == lim["id"])
+        self.assertEqual(card_roll["period_effective"], 3.0)
+        self.assertEqual(card_roll["status"], "exceeded")
+
+        # 2. Switch globally to calendar (Mon-Sun) -> Monday resets to 1 (within_limit)
+        r_set = client.patch("/api/settings", json={"period_window": "calendar"})
+        self.assertEqual(r_set.status_code, 200)
+        self.assertEqual(r_set.json()["period_window"], "calendar")
+        t_cal = client.get("/api/today?day=2026-11-30").json()
+        self.assertEqual(t_cal["period_window"], "calendar")
+        card_cal = next(h for h in t_cal["habits"] if h["id"] == lim["id"])
+        self.assertEqual(card_cal["period_effective"], 1.0)
+        self.assertEqual(card_cal["status"], "within_limit")
+
+        # 3. Invalid value rejected cleanly
+        r_bad = client.patch("/api/settings", json={"period_window": "biweekly"})
+        self.assertEqual(r_bad.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

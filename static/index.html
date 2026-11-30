@@ -391,6 +391,13 @@
             </form>
             <div id="rf-existing-hint" class="rf-existing-hint hidden"></div>
             <div id="rollup-list" class="edge-list"></div>
+            <div class="row-inline" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);justify-content:space-between;flex-wrap:wrap;gap:8px;">
+              <span class="muted sm-text" data-i18n="period_win_lbl" title="Gilt global für alle Wochen- und Monatsziele/-limits">Wochen-/Monats-Fenster:</span>
+              <div class="mode-switch" id="period-window-switch" role="group" data-i18n-title="period_win_title" title="Rollierend (Standard): ehrliche letzte 7 / 30 Tage ohne Montags-Reset. Kalender: feste Mo–So / Monat-Wochen.">
+                <button type="button" class="mode-btn active" data-period-window="rolling" data-i18n="period_win_rolling">Letzte 7T / 30T</button>
+                <button type="button" class="mode-btn" data-period-window="calendar" data-i18n="period_win_calendar">Kalender (Mo–So)</button>
+              </div>
+            </div>
           </div>
 
           <div class="panel">
