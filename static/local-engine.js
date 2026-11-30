@@ -331,18 +331,16 @@
 
     const { routed, contributors } = computeRollups(direct, byId, edges);
 
-    // Period rollups (week / month) for habits with target_period !== 'day'
+    // Period rollups (rolling 7-day / 30-day windows) for habits with target_period !== 'day'
     const periodEffMap = {};
     if (activeHabits.some((h) => (h.target_period || "day") !== "day")) {
       const [yy, mm, dd] = day.split("-").map(Number);
-      const dObj = new Date(yy, mm - 1, dd);
-      const wd = (dObj.getDay() + 6) % 7; // Mon=0..Sun=6
       const p2 = (n) => String(n).padStart(2, "0");
       const toIso = (dt) => `${dt.getFullYear()}-${p2(dt.getMonth() + 1)}-${p2(dt.getDate())}`;
-      const wStart = toIso(new Date(yy, mm - 1, dd - wd));
-      const wEnd = toIso(new Date(yy, mm - 1, dd + (6 - wd)));
-      const mStart = toIso(new Date(yy, mm - 1, 1));
-      const mEnd = toIso(new Date(yy, mm, 0));
+      const wStart = toIso(new Date(yy, mm - 1, dd - 6));
+      const wEnd = day;
+      const mStart = toIso(new Date(yy, mm - 1, dd - 29));
+      const mEnd = day;
 
       const wDir = {};
       const wCnt = {};

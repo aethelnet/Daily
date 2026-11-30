@@ -421,7 +421,10 @@ function setTab(tab, opts = {}) {
   if (tab === "today") loadToday();
   if (tab === "setup") {
     const prePop = Boolean(opts.editId && (state.habits || []).some((h) => h.id === opts.editId));
-    if (prePop) populateHabitForm(opts.editId, { instant: true });
+    if (prePop) {
+      populateHabitForm(opts.editId, { instant: true });
+      prefillRoutingFromTodayFocus(opts.editId);
+    }
     loadSetup(opts.editId || null, { skipScroll: prePop });
   }
   if (tab === "analysis") {
@@ -820,6 +823,57 @@ function renderNoteWithTags(raw) {
   return esc(raw || "").replace(/(^|\s)(#[a-zA-Z0-9äöüÄÖÜß_-]{2,24})/g, '$1<span class="tag-pill">$2</span>');
 }
 
+function extractHashTags(raw) {
+  const out = [];
+  const seen = new Set();
+  const re = /(?:^|\s)#([a-zA-Z0-9äöüÄÖÜß_-]{2,24})/g;
+  let m;
+  while ((m = re.exec(String(raw || ""))) !== null) {
+    const low = m[1].toLowerCase();
+    if (!seen.has(low)) {
+      seen.add(low);
+      out.push(low);
+    }
+  }
+  return out;
+}
+
+function getMergedKnownTags() {
+  const byTag = new Map();
+  for (const tg of state.tags || []) {
+    if (!tg || !tg.tag) continue;
+    const low = String(tg.tag).toLowerCase();
+    byTag.set(low, {
+      tag: low,
+      days: Number(tg.days || 0),
+      ai_active: !!tg.ai_active,
+      last_day: tg.last_day || "",
+      from_tasks: !!tg.from_tasks,
+    });
+  }
+  for (const tk of state.tasks || []) {
+    if (!tk || tk.deleted_at || !tk.title) continue;
+    const dIso = String(tk.done_at || tk.updated_at || tk.created_at || "").slice(0, 10);
+    for (const low of extractHashTags(tk.title)) {
+      if (!byTag.has(low)) {
+        byTag.set(low, {
+          tag: low,
+          days: tk.done_at && !tk.habit_id ? 1 : 0,
+          ai_active: false,
+          last_day: dIso,
+          from_tasks: !tk.done_at,
+        });
+      }
+    }
+  }
+  return Array.from(byTag.values()).sort(
+    (a, b) =>
+      b.days - a.days ||
+      String(b.last_day || "").localeCompare(String(a.last_day || "")) ||
+      a.tag.localeCompare(b.tag)
+  );
+}
+
 function noteHasTag(text, tag) {
   const escaped = String(tag || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(?:^|\\s)#${escaped}(?=\\s|$|[.,;:!?])`, "i").test(String(text || ""));
@@ -843,7 +897,7 @@ function renderTagSuggestChips(containerSel, inputSel) {
   const box = $(containerSel);
   const inp = $(inputSel);
   if (!box || !inp) return;
-  const tags = state.tags || [];
+  const tags = getMergedKnownTags();
   if (!tags.length) {
     box.classList.add("hidden");
     box.innerHTML = "";
@@ -852,15 +906,172 @@ function renderTagSuggestChips(containerSel, inputSel) {
   box.classList.remove("hidden");
   const curVal = inp.value || "";
   box.innerHTML = tags
-    .slice(0, 8)
+    .slice(0, 10)
     .map((tg) => {
       const sel = noteHasTag(curVal, tg.tag);
-      const tip = tg.ai_active
+      const isTaskOnly = tg.days <= 0;
+      const tip = isTaskOnly
+        ? t("tag_from_task_tip", { tag: tg.tag })
+        : tg.ai_active
         ? t("tag_ai_active_tip", { tag: tg.tag, n: tg.days })
         : t("tag_ai_pending_tip", { tag: tg.tag, n: tg.days });
-      return `<button type="button" class="tag-suggest-chip ${tg.ai_active ? "is-ai" : ""} ${sel ? "selected" : ""}" data-tag-pick="${esc(tg.tag)}" data-tag-input="${esc(inputSel)}" data-tag-box="${esc(containerSel)}" title="${esc(tip)}">#${esc(tg.tag)} <span class="tag-days">${tg.days}${esc(t("day_short"))}</span></button>`;
+      const metaBadge = isTaskOnly ? t("tag_task_meta") : `${tg.days}${t("day_short")}`;
+      return `<button type="button" class="tag-suggest-chip ${tg.ai_active ? "is-ai" : ""} ${sel ? "selected" : ""}" data-tag-pick="${esc(tg.tag)}" data-tag-input="${esc(inputSel)}" data-tag-box="${esc(containerSel)}" title="${esc(tip)}">#${esc(tg.tag)} <span class="tag-days">${esc(metaBadge)}</span></button>`;
     })
     .join("");
+}
+
+// Reusable inline `#tag` autocomplete for natural writing flow (Todos, Mood, Retro, Custom Log, Event Edit)
+let _hashAcEl = null;
+let _hashAcCtx = null;
+
+function ensureHashAcPopup() {
+  if (_hashAcEl) return _hashAcEl;
+  const el = document.createElement("div");
+  el.id = "hash-tag-ac";
+  el.className = "ac-list hash-ac-list hidden";
+  el.setAttribute("role", "listbox");
+  document.body.appendChild(el);
+  el.addEventListener("mousedown", (e) => {
+    const item = e.target.closest(".ac-item[data-hash-val]");
+    if (!item || !_hashAcCtx) return;
+    e.preventDefault();
+    applyHashTagCompletion(item.dataset.hashVal);
+  });
+  _hashAcEl = el;
+  return el;
+}
+
+function hideHashAcPopup() {
+  if (_hashAcEl) {
+    _hashAcEl.classList.add("hidden");
+    _hashAcEl.innerHTML = "";
+  }
+  _hashAcCtx = null;
+}
+
+function detectActiveHashToken(inputEl) {
+  if (!inputEl) return null;
+  const val = String(inputEl.value || "");
+  const caret = typeof inputEl.selectionStart === "number" ? inputEl.selectionStart : val.length;
+  const before = val.slice(0, caret);
+  const m = before.match(/(^|\s)#([a-zA-Z0-9äöüÄÖÜß_-]{0,24})$/);
+  if (!m) return null;
+  const hashStart = caret - m[2].length - 1;
+  return { start: hashStart, end: caret, query: m[2] };
+}
+
+function applyHashTagCompletion(tag) {
+  if (!_hashAcCtx || !tag) return;
+  const { inputEl, start, end, boxSel, inpSel } = _hashAcCtx;
+  const val = String(inputEl.value || "");
+  const after = val.slice(end);
+  const needSpace = !after || !/^\s/.test(after);
+  const insertion = `#${tag}${needSpace ? " " : ""}`;
+  inputEl.value = val.slice(0, start) + insertion + after;
+  const nextPos = start + insertion.length;
+  inputEl.focus();
+  try { inputEl.setSelectionRange(nextPos, nextPos); } catch {}
+  hideHashAcPopup();
+  if (boxSel && inpSel) renderTagSuggestChips(boxSel, inpSel);
+}
+
+function updateHashAcForInput(inputEl, boxSel, inpSel) {
+  const tok = detectActiveHashToken(inputEl);
+  if (!tok) {
+    if (_hashAcCtx && _hashAcCtx.inputEl === inputEl) hideHashAcPopup();
+    return;
+  }
+  const qLow = tok.query.toLowerCase();
+  const known = getMergedKnownTags();
+  const matches = known
+    .filter((tg) => !qLow || tg.tag.includes(qLow))
+    .sort((a, b) => {
+      const aPfx = qLow && a.tag.startsWith(qLow) ? 0 : 1;
+      const bPfx = qLow && b.tag.startsWith(qLow) ? 0 : 1;
+      if (aPfx !== bPfx) return aPfx - bPfx;
+      return b.days - a.days || a.tag.localeCompare(b.tag);
+    })
+    .slice(0, 7)
+    .map((tg) => ({
+      tag: tg.tag,
+      isNew: false,
+      meta: tg.days > 0 ? `${tg.days}${t("day_short")}` : t("tag_task_meta"),
+      aiActive: tg.ai_active,
+    }));
+
+  const hasExact = matches.some((m) => m.tag === qLow);
+  if (qLow.length >= 2 && !hasExact) {
+    matches.push({ tag: qLow, isNew: true, meta: t("tag_new_meta"), aiActive: false });
+  }
+  if (!matches.length) {
+    hideHashAcPopup();
+    return;
+  }
+
+  const pop = ensureHashAcPopup();
+  const activeIdx = matches.length ? 0 : -1;
+  _hashAcCtx = { inputEl, start: tok.start, end: tok.end, boxSel, inpSel, items: matches, activeIdx };
+  pop.innerHTML = matches
+    .map(
+      (it, i) => `
+      <button type="button" class="ac-item${i === activeIdx ? " is-active" : ""}${it.isNew ? " is-new-tag" : ""}" data-hash-val="${esc(it.tag)}">
+        <span class="ac-label mono">${it.isNew ? "+" : ""}#${esc(it.tag)}</span>
+        <span class="ac-meta mono">${esc(it.meta)}</span>
+      </button>`
+    )
+    .join("");
+  const rect = inputEl.getBoundingClientRect();
+  const popW = Math.min(Math.max(210, Math.round(rect.width)), window.innerWidth - 16);
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 8));
+  const spaceBelow = window.innerHeight - rect.bottom;
+  pop.style.width = `${popW}px`;
+  pop.style.left = `${Math.round(left)}px`;
+  if (spaceBelow >= 170 || spaceBelow >= rect.top) {
+    pop.style.top = `${Math.round(rect.bottom + 4)}px`;
+    pop.style.bottom = "auto";
+  } else {
+    pop.style.top = "auto";
+    pop.style.bottom = `${Math.round(window.innerHeight - rect.top + 4)}px`;
+  }
+  pop.classList.remove("hidden");
+}
+
+function attachHashTagAutocomplete(inputEl, boxSel, inpSel) {
+  if (!inputEl || inputEl.dataset.hashAcBound === "1") return;
+  inputEl.dataset.hashAcBound = "1";
+  inputEl.addEventListener("input", () => updateHashAcForInput(inputEl, boxSel, inpSel));
+  inputEl.addEventListener("click", () => updateHashAcForInput(inputEl, boxSel, inpSel));
+  inputEl.addEventListener("blur", () => {
+    setTimeout(() => {
+      if (_hashAcCtx && _hashAcCtx.inputEl === inputEl) hideHashAcPopup();
+    }, 120);
+  });
+  inputEl.addEventListener("keydown", (e) => {
+    if (!_hashAcCtx || _hashAcCtx.inputEl !== inputEl || !_hashAcEl || _hashAcEl.classList.contains("hidden")) return;
+    const items = _hashAcCtx.items || [];
+    if (!items.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      _hashAcCtx.activeIdx = (_hashAcCtx.activeIdx + 1) % items.length;
+      $$("#hash-tag-ac .ac-item").forEach((el, idx) => el.classList.toggle("is-active", idx === _hashAcCtx.activeIdx));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      _hashAcCtx.activeIdx = _hashAcCtx.activeIdx <= 0 ? items.length - 1 : _hashAcCtx.activeIdx - 1;
+      $$("#hash-tag-ac .ac-item").forEach((el, idx) => el.classList.toggle("is-active", idx === _hashAcCtx.activeIdx));
+    } else if (e.key === "Enter" || e.key === "Tab") {
+      const chosen = items[_hashAcCtx.activeIdx >= 0 ? _hashAcCtx.activeIdx : 0];
+      if (chosen) {
+        e.preventDefault();
+        e.stopPropagation();
+        applyHashTagCompletion(chosen.tag);
+      }
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      hideHashAcPopup();
+    }
+  });
 }
 
 function evaluateSelectionFit(habitId, selectedIds, byId) {
@@ -1093,6 +1304,31 @@ function renderToday(data) {
   } else {
     empty.classList.add("hidden");
 
+    // Helper: in "Eigene Reihenfolge", render crisp full-width group dividers whenever groups exist (persists even when cards are toggled!)
+    const renderGroupedGridItems = (items, getHabit, renderItem) => {
+      if (!items.length) return "";
+      const hasAnyGroup = !isSmart && items.some((it) => {
+        const h = getHabit(it);
+        return h && String(h.group_name || "").trim() !== "";
+      });
+      if (!hasAnyGroup) return items.map(renderItem).join("");
+      const out = [];
+      let prevGroup = null;
+      for (const it of items) {
+        const h = getHabit(it);
+        const g = h ? String(h.group_name || "").trim() : "";
+        if (g !== prevGroup) {
+          const lbl = g || t("habit_group_ungrouped");
+          out.push(
+            `<div class="today-group-divider" data-today-group="${esc(g)}"><span class="today-group-title">${esc(lbl)}</span><span class="today-group-line" aria-hidden="true"></span></div>`
+          );
+          prevGroup = g;
+        }
+        out.push(renderItem(it));
+      }
+      return out.join("");
+    };
+
     // 1. Render toggled focus cluster(s) — unified multi-select synergy compass when >= 2 cards selected!
     const shownInClusters = new Set();
     if (selectedIds.length >= 2) {
@@ -1103,33 +1339,35 @@ function renderToday(data) {
         .join("");
       const candidateIds = Array.from(connectedToSelected).filter((id) => !shownInClusters.has(id) && !!byId[id]);
       candidateIds.forEach((id) => shownInClusters.add(id));
-      candidateIds.sort((aId, bId) => {
-        const fa = fitById[aId], fb = fitById[bId];
-        if (fb.posHits !== fa.posHits) return fb.posHits - fa.posHits;
-        if (fa.negHits !== fb.negHits) return fa.negHits - fb.negHits;
-        return computeSmartScore(byId[bId], smartCtx) - computeSmartScore(byId[aId], smartCtx);
-      });
+      if (!isSmart) {
+        candidateIds.sort((aId, bId) => (byId[aId].sort_order ?? 0) - (byId[bId].sort_order ?? 0));
+      } else {
+        candidateIds.sort((aId, bId) => {
+          const fa = fitById[aId], fb = fitById[bId];
+          if (fb.posHits !== fa.posHits) return fb.posHits - fa.posHits;
+          if (fa.negHits !== fb.negHits) return fa.negHits - fb.negHits;
+          return computeSmartScore(byId[bId], smartCtx) - computeSmartScore(byId[aId], smartCtx);
+        });
+      }
       const childrenHtml = candidateIds.length
-        ? candidateIds
-            .map((cid) => {
-              const child = byId[cid];
-              const fit = fitById[cid];
-              const badges = [];
-              if (fit.posHits >= 2 && fit.negHits === 0) {
-                badges.push(`<span class="chip pos-chip">${esc(t("synergy_badge", { k: fit.posHits, n: selectedIds.length }))}</span>`);
-              } else {
-                fit.rels.slice(0, 2).forEach((r) => {
-                  const cls = r.isAi ? "ai-chip" : r.effectiveW >= 0 ? "pos-chip" : "neg-chip";
-                  const arrowTxt =
-                    r.dir === "in"
-                      ? `${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)} → ${r.anchorName}`
-                      : `${r.anchorName} → ${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)}`;
-                  badges.push(`<span class="chip ${cls}">${r.isAi ? `${t("mode_ai")} ` : ""}${esc(arrowTxt)}</span>`);
-                });
-              }
-              return renderHabitCardHtml(child, cardRenderOpts(child, { relBadge: badges.join("") }));
-            })
-            .join("")
+        ? renderGroupedGridItems(candidateIds, (cid) => byId[cid], (cid) => {
+            const child = byId[cid];
+            const fit = fitById[cid];
+            const badges = [];
+            if (fit.posHits >= 2 && fit.negHits === 0) {
+              badges.push(`<span class="chip pos-chip">${esc(t("synergy_badge", { k: fit.posHits, n: selectedIds.length }))}</span>`);
+            } else {
+              fit.rels.slice(0, 2).forEach((r) => {
+                const cls = r.isAi ? "ai-chip" : r.effectiveW >= 0 ? "pos-chip" : "neg-chip";
+                const arrowTxt =
+                  r.dir === "in"
+                    ? `${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)} → ${r.anchorName}`
+                    : `${r.anchorName} → ${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)}`;
+                badges.push(`<span class="chip ${cls}">${r.isAi ? `${t("mode_ai")} ` : ""}${esc(arrowTxt)}</span>`);
+              });
+            }
+            return renderHabitCardHtml(child, cardRenderOpts(child, { relBadge: badges.join("") }));
+          })
         : `<div class="muted sm-text">${esc(t("no_connected"))}</div>`;
 
       clustersBox.innerHTML = `
@@ -1150,12 +1388,16 @@ function renderToday(data) {
         shownInClusters.add(anchorId);
         const rels = getConnectedNeighbors(anchorId).filter((r) => !!byId[r.id]);
         rels.forEach((r) => shownInClusters.add(r.id));
-        rels.sort((a, b) => {
-          const wa = anchor.kind === "max" ? -a.weight : a.weight;
-          const wb = anchor.kind === "max" ? -b.weight : b.weight;
-          if ((wb > 0) !== (wa > 0)) return wb > 0 ? 1 : -1;
-          return computeSmartScore(byId[b.id], smartCtx) - computeSmartScore(byId[a.id], smartCtx);
-        });
+        if (!isSmart) {
+          rels.sort((a, b) => (byId[a.id].sort_order ?? 0) - (byId[b.id].sort_order ?? 0));
+        } else {
+          rels.sort((a, b) => {
+            const wa = anchor.kind === "max" ? -a.weight : a.weight;
+            const wb = anchor.kind === "max" ? -b.weight : b.weight;
+            if ((wb > 0) !== (wa > 0)) return wb > 0 ? 1 : -1;
+            return computeSmartScore(byId[b.id], smartCtx) - computeSmartScore(byId[a.id], smartCtx);
+          });
+        }
         const renderFocusRelCard = (r) => {
           const child = byId[r.id];
           const effW = anchor.kind === "max" ? -r.weight : r.weight;
@@ -1176,7 +1418,7 @@ function renderToday(data) {
             <div class="focus-children-head">
               <span>${esc(t("connected_in_head", { name: anchor.name, n: inRels.length }))}</span>
             </div>
-            <div class="focus-children-grid">${inRels.map(renderFocusRelCard).join("")}</div>
+            <div class="focus-children-grid">${renderGroupedGridItems(inRels, (r) => byId[r.id], renderFocusRelCard)}</div>
           </div>`);
         }
         if (outRels.length) {
@@ -1185,7 +1427,7 @@ function renderToday(data) {
             <div class="focus-children-head">
               <span>${esc(t("connected_out_head", { name: anchor.name, n: outRels.length }))}</span>
             </div>
-            <div class="focus-children-grid">${outRels.map(renderFocusRelCard).join("")}</div>
+            <div class="focus-children-grid">${renderGroupedGridItems(outRels, (r) => byId[r.id], renderFocusRelCard)}</div>
           </div>`);
         }
         const childrenBodyHtml = sections.length
@@ -1239,7 +1481,7 @@ function renderToday(data) {
     if (!visible.length) {
       grid.innerHTML = `<div class="muted sm-text" style="padding:12px 2px;">${esc(t("no_filter_match"))}</div>`;
     } else {
-      grid.innerHTML = activeRest.map((h) => renderHabitCardHtml(h, cardRenderOpts(h))).join("");
+      grid.innerHTML = renderGroupedGridItems(activeRest, (h) => h, (h) => renderHabitCardHtml(h, cardRenderOpts(h)));
     }
 
     if (dormantBox) {
@@ -1251,7 +1493,7 @@ function renderToday(data) {
           ? t(hideKey, { n: dormantRest.length })
           : t(showKey, { n: dormantRest.length });
         const expandedHtml = state.showDormantToday
-          ? `<div class="habit-grid">${dormantRest.map((h) => renderHabitCardHtml(h, cardRenderOpts(h, { softDim: true }))).join("")}</div>`
+          ? `<div class="habit-grid">${renderGroupedGridItems(dormantRest, (h) => h, (h) => renderHabitCardHtml(h, cardRenderOpts(h, { softDim: true })))}</div>`
           : "";
         dormantBox.innerHTML = `
           <div class="dormant-toggle-row">
@@ -1547,7 +1789,7 @@ function renderTasksPanel() {
             <div class="task-row ${tk.priority ? "is-priority" : ""} ${isEditing ? "is-editing" : ""}" data-task-id="${esc(tk.id)}" data-tk-editable="1">
               <div class="task-row-main">
                 <button type="button" class="tk-check" data-tk-complete="${esc(tk.id)}" aria-label="Abhaken" title="Abhaken${tk.habit_name ? ` (+1 ${esc(tk.habit_name)})` : ""}"></button>
-                <span class="tk-title" data-tk-select="${esc(tk.id)}" role="button" tabindex="0" title="${esc(t("tk_select_edit_title"))}">${esc(tk.title)}</span>
+                <span class="tk-title" data-tk-select="${esc(tk.id)}" role="button" tabindex="0" title="${esc(t("tk_select_edit_title"))}">${renderNoteWithTags(tk.title)}</span>
                 <div class="tk-meta">${prioBadge}${dueBadge}${blocksBadge}${habPill}</div>
                 <div class="tk-actions">
                   <button type="button" class="tk-act-btn" data-tk-prereq-toggle="${esc(tk.id)}" title="${esc(t("tk_add_prereq_btn"))}">↳</button>
@@ -1592,7 +1834,7 @@ function renderTasksPanel() {
             <div class="task-row is-blocked ${isEditing ? "is-editing" : ""}" data-task-id="${esc(tk.id)}" data-tk-editable="1">
               <div class="task-row-main">
                 <span class="tk-lock" aria-hidden="true">◷</span>
-                <span class="tk-title" data-tk-select="${esc(tk.id)}" role="button" tabindex="0" title="${esc(t("tk_select_edit_title"))}">${esc(tk.title)}</span>
+                <span class="tk-title" data-tk-select="${esc(tk.id)}" role="button" tabindex="0" title="${esc(t("tk_select_edit_title"))}">${renderNoteWithTags(tk.title)}</span>
                 <span class="tk-wait-tag muted sm-text">${esc(t("tk_wait_prefix"))} <strong>${esc(tk.blocker_title || "…")}</strong></span>
                 <div class="tk-meta">${dueBadge}${habPill}</div>
                 <div class="tk-actions">
@@ -1622,7 +1864,7 @@ function renderTasksPanel() {
           <div class="task-row is-done" data-task-id="${esc(tk.id)}">
             <div class="task-row-main">
               <span class="tk-done-mark" aria-hidden="true">✓</span>
-              <span class="tk-title">${esc(tk.title)}</span>
+              <span class="tk-title">${renderNoteWithTags(tk.title)}</span>
               ${tk.habit_name ? `<span class="tk-hab-pill" style="--tk-col:${esc(tk.habit_color || "var(--accent)")}">${esc(tk.habit_name)}</span>` : ""}
               <div class="tk-actions">
                 <button type="button" class="tk-act-btn" data-tk-reopen="${esc(tk.id)}" title="Wieder öffnen">↺</button>
@@ -1637,6 +1879,7 @@ function renderTasksPanel() {
       doneList.innerHTML = "";
     }
   }
+  renderTagSuggestChips("#tk-tag-chips", "#tk-title");
 }
 
 function fmtShortDay(iso) {
@@ -2729,14 +2972,29 @@ function syncRoutingModeUI(mode) {
   });
 }
 
+function renderLanPairingPanel(pairInfo) {
+  const lanClientFields = $("#sync-lan-client-fields");
+  if (pairInfo && pairInfo.standalone) {
+    $("#sync-qr-box").classList.add("hidden");
+    $("#sync-pair-row").classList.add("hidden");
+    if (lanClientFields) lanClientFields.classList.remove("hidden");
+    $("#sync-hint-text").innerHTML = t("lan_standalone_html");
+  } else if (pairInfo) {
+    $("#sync-qr-box").classList.remove("hidden");
+    $("#sync-pair-row").classList.remove("hidden");
+    // On the local PC server itself, hide client-only LAN server/token inputs to avoid confusion
+    if (lanClientFields) lanClientFields.classList.add("hidden");
+    $("#sync-pair-url").value = pairInfo.primary_url || "";
+    $("#sync-qr-box").innerHTML = pairInfo.qr_svg || `<span class="muted sm-text">QR</span>`;
+  }
+}
+
 async function loadSetup(editId = null, opts = {}) {
-  const [data, pairInfo, e2eeInfo] = await Promise.all([
-    api("/api/habits?include_archived=true"),
-    api("/api/sync/info").catch(() => null),
-    isStandaloneBrowserMode()
-      ? Promise.resolve(window.DailyE2EE ? window.DailyE2EE.loadCfg() : null)
-      : api("/api/e2ee/config").catch(() => null),
-  ]);
+  const pairPromise = api("/api/sync/info").catch(() => null);
+  const e2eePromise = isStandaloneBrowserMode()
+    ? Promise.resolve(window.DailyE2EE ? window.DailyE2EE.loadCfg() : null)
+    : api("/api/e2ee/config").catch(() => null);
+  const data = await api("/api/habits?include_archived=true");
   const all = data.habits || [];
   state.habits = all.filter((h) => !h.archived);
   state.archivedHabits = all.filter((h) => !!h.archived);
@@ -2744,8 +3002,123 @@ async function loadSetup(editId = null, opts = {}) {
   state.graphEdges = data.active_graph_edges || data.edges;
   state.liquidByHabit = data.liquid || {};
   state.settings = data.settings || {};
-  renderSetup(pairInfo, e2eeInfo);
+  renderSetup(null, null);
   if (editId) populateHabitForm(editId, { scroll: !opts.skipScroll });
+  prefillRoutingFromTodayFocus(editId);
+  pairPromise.then((pairInfo) => {
+    if (pairInfo) renderLanPairingPanel(pairInfo);
+  });
+  e2eePromise.then((e2eeInfo) => {
+    if (e2eeInfo) renderE2EEPanel(e2eeInfo);
+  });
+}
+
+function findStrongestRollupPair(id, validIds) {
+  const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
+  const out = rollups
+    .filter((e) => e.source_id === id && validIds.has(e.target_id))
+    .sort((a, b) => Math.abs(Number(b.weight || 0)) - Math.abs(Number(a.weight || 0)));
+  if (out.length) return { src: id, dst: out[0].target_id };
+  const inc = rollups
+    .filter((e) => e.target_id === id && validIds.has(e.source_id))
+    .sort((a, b) => Math.abs(Number(b.weight || 0)) - Math.abs(Number(a.weight || 0)));
+  if (inc.length) return { src: inc[0].source_id, dst: id };
+  return { src: id, dst: pickDefaultRouteTarget(id) };
+}
+
+function applyRoutingPairSelection(srcId, dstId, { openCluster = false } = {}) {
+  if (!srcId || !dstId || srcId === dstId) return;
+  const rfSrc = $("#rf-source");
+  const rfDst = $("#rf-target");
+  if (!rfSrc || !rfDst || rfSrc.options.length < 2) return;
+  const editIdEl = $("#rf-edit-id");
+  if (editIdEl) editIdEl.value = "";
+  const cancelBtn = $("#btn-cancel-rollup");
+  if (cancelBtn) cancelBtn.classList.add("hidden");
+  rfSrc.value = srcId;
+  rfDst.value = dstId;
+  if ($("#hyp-source")) $("#hyp-source").value = srcId;
+  if ($("#hyp-target")) $("#hyp-target").value = dstId;
+  syncRollupExistingMatch({ autofill: true, resetMissing: true });
+  if (openCluster && state.openRouteClusters && dstId) {
+    state.openRouteClusters.add(dstId);
+    renderRollupList();
+  } else {
+    highlightActiveRollupRow();
+  }
+}
+
+function prefillRoutingFromTodayFocus(editId = null) {
+  const habits = state.habits || [];
+  if (habits.length < 2) return;
+  const validIds = new Set(habits.map((h) => h.id));
+  const toggled = (state.toggledFocus || []).filter((id) => validIds.has(id));
+  const validEdit = editId && validIds.has(editId) ? editId : null;
+  if (!toggled.length && !validEdit) return;
+
+  const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
+  const findRollup = (a, b) => rollups.find((e) => e.source_id === a && e.target_id === b) || null;
+
+  let srcId = null;
+  let dstId = null;
+  if (toggled.length >= 2) {
+    if (validEdit) {
+      const others = toggled.filter((id) => id !== validEdit);
+      let best = null;
+      for (const other of others) {
+        const fwd = findRollup(validEdit, other);
+        if (fwd && (!best || Math.abs(Number(fwd.weight || 0)) > best.mag)) {
+          best = { src: validEdit, dst: other, mag: Math.abs(Number(fwd.weight || 0)) };
+        }
+        const rev = findRollup(other, validEdit);
+        if (rev && (!best || Math.abs(Number(rev.weight || 0)) > best.mag)) {
+          best = { src: other, dst: validEdit, mag: Math.abs(Number(rev.weight || 0)) };
+        }
+      }
+      if (best) {
+        srcId = best.src;
+        dstId = best.dst;
+      } else if (others.length) {
+        srcId = validEdit;
+        dstId = others[others.length - 1];
+      }
+    } else {
+      let best = null;
+      for (let i = 0; i < toggled.length; i++) {
+        for (let j = i + 1; j < toggled.length; j++) {
+          const a = toggled[i], b = toggled[j];
+          const fwd = findRollup(a, b);
+          if (fwd && (!best || Math.abs(Number(fwd.weight || 0)) > best.mag)) {
+            best = { src: a, dst: b, mag: Math.abs(Number(fwd.weight || 0)) };
+          }
+          const rev = findRollup(b, a);
+          if (rev && (!best || Math.abs(Number(rev.weight || 0)) > best.mag)) {
+            best = { src: b, dst: a, mag: Math.abs(Number(rev.weight || 0)) };
+          }
+        }
+      }
+      if (best) {
+        srcId = best.src;
+        dstId = best.dst;
+      } else {
+        srcId = toggled[0];
+        dstId = toggled[1];
+      }
+    }
+  } else if (toggled.length === 1) {
+    const a = toggled[0];
+    if (validEdit && validEdit !== a) {
+      if (findRollup(validEdit, a)) { srcId = validEdit; dstId = a; }
+      else if (findRollup(a, validEdit)) { srcId = a; dstId = validEdit; }
+      else { srcId = validEdit; dstId = a; }
+    } else {
+      ({ src: srcId, dst: dstId } = findStrongestRollupPair(a, validIds));
+    }
+  } else if (validEdit) {
+    ({ src: srcId, dst: dstId } = findStrongestRollupPair(validEdit, validIds));
+  }
+
+  applyRoutingPairSelection(srcId, dstId, { openCluster: true });
 }
 
 function formatAnchorBadge(h) {
@@ -2965,20 +3338,7 @@ function renderSetup(pairInfo = null, e2eeInfo = null) {
   }
 
   // Sync & Pairing info
-  const lanClientFields = $("#sync-lan-client-fields");
-  if (pairInfo && pairInfo.standalone) {
-    $("#sync-qr-box").classList.add("hidden");
-    $("#sync-pair-row").classList.add("hidden");
-    if (lanClientFields) lanClientFields.classList.remove("hidden");
-    $("#sync-hint-text").innerHTML = t("lan_standalone_html");
-  } else if (pairInfo) {
-    $("#sync-qr-box").classList.remove("hidden");
-    $("#sync-pair-row").classList.remove("hidden");
-    // On the local PC server itself, hide client-only LAN server/token inputs to avoid confusion
-    if (lanClientFields) lanClientFields.classList.add("hidden");
-    $("#sync-pair-url").value = pairInfo.primary_url || "";
-    $("#sync-qr-box").innerHTML = pairInfo.qr_svg || `<span class="muted sm-text">QR</span>`;
-  }
+  renderLanPairingPanel(pairInfo);
   $("#sync-custom-server").value = localStorage.getItem("daily_server_url") || "";
   $("#sync-custom-token").value = localStorage.getItem("daily_sync_token") || "";
   renderE2EEPanel(e2eeInfo);
@@ -3045,7 +3405,7 @@ function renderSetup(pairInfo = null, e2eeInfo = null) {
   renderHabitColorSwatches();
 }
 
-function renderRollupList() {
+function renderRollupList({ keepAcClosed = false } = {}) {
   const box = $("#rollup-list");
   if (!box) return;
   const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
@@ -3080,8 +3440,146 @@ function renderRollupList() {
     );
   }
 
+  const activeEditEdgeId = $("#rf-edit-id")?.value || "";
+  const sortEdgeList = (list) => {
+    list.sort((a, b) => {
+      const aPos = Number(a.weight) >= 0 ? 0 : 1;
+      const bPos = Number(b.weight) >= 0 ? 0 : 1;
+      if (aPos !== bPos) return aPos - bPos;
+      const magDiff = Math.abs(Number(b.weight)) - Math.abs(Number(a.weight));
+      if (Math.abs(magDiff) > 1e-6) return magDiff;
+      const sa = orderIdx[a.source_id] ?? 99999;
+      const sb = orderIdx[b.source_id] ?? 99999;
+      if (sa !== sb) return sa - sb;
+      return String(a.source_name || "").localeCompare(String(b.source_name || ""));
+    });
+  };
+  const renderCountSummary = (edgesList, kindForValence) => {
+    const posCnt = edgesList.filter((e) => Number(e.weight) >= 0).length;
+    const negCnt = edgesList.length - posCnt;
+    const posCls = kindForValence === "max" ? "neg" : kindForValence === "min" ? "pos" : "muted";
+    const negCls = kindForValence === "max" ? "pos" : kindForValence === "min" ? "neg" : "muted";
+    return [
+      posCnt ? `<span class="${posCls}">+${posCnt}</span>` : "",
+      negCnt ? `<span class="${negCls}">−${negCnt}</span>` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  };
+  const renderEdgeRow = (e, dir = "in") => {
+    const isEditing = activeEditEdgeId && String(activeEditEdgeId) === String(e.id);
+    const dstH = habitById[e.target_id];
+    const tKind = (dstH && dstH.kind) || "neutral";
+    if (dir === "out") {
+      const dColor = (dstH && dstH.color) || "var(--muted)";
+      const dName = e.target_name || (dstH && dstH.name) || e.target_id;
+      return `
+          <div class="route-cluster-row is-clickable${isEditing ? " is-editing" : ""}" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">
+            <div class="row-inline" style="min-width:0;">
+              <span class="arrow">→</span>
+              <span class="ev-dot" style="background:${esc(dColor)}"></span>
+              <strong>${esc(dName)}</strong>
+              <span class="chip ${edgeValenceChipClass(e.weight, tKind)}">${e.weight >= 0 ? "+" : ""}${fmtNum(e.weight)}</span>
+            </div>
+            <div class="row-inline">
+              <button type="button" class="btn ghost sm" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">Edit</button>
+              <button type="button" class="btn ghost sm" data-del-edge="${e.id}" title="${esc(t("del_title"))}">✕</button>
+            </div>
+          </div>`;
+    }
+    const srcH = habitById[e.source_id];
+    const sColor = (srcH && srcH.color) || "var(--muted)";
+    return `
+          <div class="route-cluster-row is-clickable${isEditing ? " is-editing" : ""}" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">
+            <div class="row-inline" style="min-width:0;">
+              <span class="ev-dot" style="background:${esc(sColor)}"></span>
+              <strong>${esc(e.source_name)}</strong>
+              <span class="chip ${edgeValenceChipClass(e.weight, tKind)}">${e.weight >= 0 ? "+" : ""}${fmtNum(e.weight)}</span>
+            </div>
+            <div class="row-inline">
+              <button type="button" class="btn ghost sm" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">Edit</button>
+              <button type="button" class="btn ghost sm" data-del-edge="${e.id}" title="${esc(t("del_title"))}">✕</button>
+            </div>
+          </div>`;
+  };
+
+  // When searching or graph-focusing a single habit, show BOTH directions cleanly side-by-side (incoming -> X, outgoing X -> ...)
+  let spotlightHabit = focusHabit;
+  if (!spotlightHabit && q) {
+    const allH = Object.values(habitById);
+    const exact = allH.find((h) => String(h.name || "").toLowerCase() === q);
+    if (exact) {
+      spotlightHabit = exact;
+    } else {
+      const linkedHabitIds = new Set();
+      for (const e of filteredRollups) {
+        linkedHabitIds.add(e.source_id);
+        linkedHabitIds.add(e.target_id);
+      }
+      const matchedLinked = allH.filter(
+        (h) => linkedHabitIds.has(h.id) && String(h.name || "").toLowerCase().includes(q)
+      );
+      if (matchedLinked.length === 1) spotlightHabit = matchedLinked[0];
+    }
+  }
+
+  let spotlightHtml = "";
+  let remainingRollups = filteredRollups;
+  if (spotlightHabit && filteredRollups.length) {
+    const inEdges = filteredRollups.filter((e) => e.target_id === spotlightHabit.id);
+    const outEdges = filteredRollups.filter((e) => e.source_id === spotlightHabit.id);
+    if (inEdges.length || outEdges.length) {
+      remainingRollups = filteredRollups.filter(
+        (e) => e.target_id !== spotlightHabit.id && e.source_id !== spotlightHabit.id
+      );
+      const mColor = spotlightHabit.color || "var(--muted)";
+      const mBadge =
+        spotlightHabit.kind !== "neutral"
+          ? `<span class="badge ${esc(kindBadgeClass(spotlightHabit))}">${esc(kindBadgeText(spotlightHabit))}</span>`
+          : "";
+      const parts = [];
+      if (inEdges.length) {
+        sortEdgeList(inEdges);
+        parts.push(`
+      <details class="route-cluster" data-route-target="${esc(spotlightHabit.id)}" open>
+        <summary class="route-cluster-head">
+          <div class="row-inline" style="min-width:0;">
+            <span class="route-caret"></span>
+            <span class="arrow">→</span>
+            <span class="ev-dot" style="background:${esc(mColor)}"></span>
+            <strong>${esc(spotlightHabit.name)}</strong>
+            ${mBadge}
+          </div>
+          <span class="mono sm-text muted">${renderCountSummary(inEdges, spotlightHabit.kind || "neutral")}</span>
+        </summary>
+        <div class="route-cluster-items">${inEdges.map((e) => renderEdgeRow(e, "in")).join("")}</div>
+      </details>`);
+      }
+      if (outEdges.length) {
+        sortEdgeList(outEdges);
+        const outCountTxt =
+          outEdges.length === 1 ? t("route_rules_one") : t("route_rules_many", { n: outEdges.length });
+        parts.push(`
+      <details class="route-cluster route-cluster-out" data-route-source="${esc(spotlightHabit.id)}" open>
+        <summary class="route-cluster-head">
+          <div class="row-inline" style="min-width:0;">
+            <span class="route-caret"></span>
+            <span class="ev-dot" style="background:${esc(mColor)}"></span>
+            <strong>${esc(spotlightHabit.name)}</strong>
+            <span class="arrow">→</span>
+            <span class="muted sm-text">${esc(t("route_dir_out", { name: "" }).trim())}</span>
+          </div>
+          <span class="mono sm-text muted">${esc(outCountTxt)}</span>
+        </summary>
+        <div class="route-cluster-items">${outEdges.map((e) => renderEdgeRow(e, "out")).join("")}</div>
+      </details>`);
+      }
+      spotlightHtml = parts.join("");
+    }
+  }
+
   const groupsMap = new Map();
-  for (const e of filteredRollups) {
+  for (const e of remainingRollups) {
     if (!groupsMap.has(e.target_id)) {
       groupsMap.set(e.target_id, {
         target_id: e.target_id,
@@ -3103,7 +3601,7 @@ function renderRollupList() {
   const autoOpen = rollups.length <= 8;
   const showTools = !focusId && (rollups.length >= 4 || groups.length >= 2 || !!q);
   const allCurrentlyOpen =
-    groups.length > 0 &&
+    (groups.length > 0 || !!spotlightHtml) &&
     groups.every((g) =>
       q || focusId
         ? true
@@ -3132,61 +3630,24 @@ function renderRollupList() {
       </div>`
     : "";
 
-  const clustersHtml = groups.length
-    ? groups
-        .map((g) => {
-          g.edges.sort((a, b) => {
-            const aPos = Number(a.weight) >= 0 ? 0 : 1;
-            const bPos = Number(b.weight) >= 0 ? 0 : 1;
-            if (aPos !== bPos) return aPos - bPos;
-            const magDiff = Math.abs(Number(b.weight)) - Math.abs(Number(a.weight));
-            if (Math.abs(magDiff) > 1e-6) return magDiff;
-            const sa = orderIdx[a.source_id] ?? 99999;
-            const sb = orderIdx[b.source_id] ?? 99999;
-            if (sa !== sb) return sa - sb;
-            return String(a.source_name || "").localeCompare(String(b.source_name || ""));
-          });
-          const tColor = (g.target && g.target.color) || "var(--muted)";
-          const tBadge =
-            g.target && g.target.kind !== "neutral"
-              ? `<span class="badge ${esc(kindBadgeClass(g.target))}">${esc(kindBadgeText(g.target))}</span>`
-              : "";
-          const posCnt = g.edges.filter((e) => Number(e.weight) >= 0).length;
-          const negCnt = g.edges.length - posCnt;
-          const tKind = (g.target && g.target.kind) || "neutral";
-          const posCls = tKind === "max" ? "neg" : tKind === "min" ? "pos" : "muted";
-          const negCls = tKind === "max" ? "pos" : tKind === "min" ? "neg" : "muted";
-          const countSummary = [
-            posCnt ? `<span class="${posCls}">+${posCnt}</span>` : "",
-            negCnt ? `<span class="${negCls}">−${negCnt}</span>` : "",
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          const isOpen =
-            q || focusId
-              ? true
-              : state.routeClustersAllOpen !== null
-                ? state.routeClustersAllOpen
-                : autoOpen || state.openRouteClusters.has(g.target_id);
-          const rowsHtml = g.edges
-            .map((e) => {
-              const srcH = habitById[e.source_id];
-              const sColor = (srcH && srcH.color) || "var(--muted)";
-              return `
-          <div class="route-cluster-row">
-            <div class="row-inline" style="min-width:0;">
-              <span class="ev-dot" style="background:${esc(sColor)}"></span>
-              <strong>${esc(e.source_name)}</strong>
-              <span class="chip ${edgeValenceChipClass(e.weight, tKind)}">${e.weight >= 0 ? "+" : ""}${fmtNum(e.weight)}</span>
-            </div>
-            <div class="row-inline">
-              <button class="btn ghost sm" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">Edit</button>
-              <button class="btn ghost sm" data-del-edge="${e.id}" title="${esc(t("del_title"))}">✕</button>
-            </div>
-          </div>`;
-            })
-            .join("");
-          return `
+  const otherClustersHtml = groups
+    .map((g) => {
+      sortEdgeList(g.edges);
+      const tColor = (g.target && g.target.color) || "var(--muted)";
+      const tBadge =
+        g.target && g.target.kind !== "neutral"
+          ? `<span class="badge ${esc(kindBadgeClass(g.target))}">${esc(kindBadgeText(g.target))}</span>`
+          : "";
+      const tKind = (g.target && g.target.kind) || "neutral";
+      const countSummary = renderCountSummary(g.edges, tKind);
+      const isOpen =
+        q || focusId
+          ? true
+          : state.routeClustersAllOpen !== null
+            ? state.routeClustersAllOpen
+            : autoOpen || state.openRouteClusters.has(g.target_id);
+      const rowsHtml = g.edges.map((e) => renderEdgeRow(e, "in")).join("");
+      return `
       <details class="route-cluster" data-route-target="${esc(g.target_id)}"${isOpen ? " open" : ""}>
         <summary class="route-cluster-head">
           <div class="row-inline" style="min-width:0;">
@@ -3200,11 +3661,15 @@ function renderRollupList() {
         </summary>
         <div class="route-cluster-items">${rowsHtml}</div>
       </details>`;
-        })
-        .join("")
-    : `<div class="muted sm-text">${esc(
-        focusHabit ? t("route_no_edges_for", { name: focusHabit.name }) : t("route_no_match")
-      )}</div>`;
+    })
+    .join("");
+
+  const clustersHtml =
+    spotlightHtml || otherClustersHtml
+      ? spotlightHtml + otherClustersHtml
+      : `<div class="muted sm-text">${esc(
+          focusHabit ? t("route_no_edges_for", { name: focusHabit.name }) : t("route_no_match")
+        )}</div>`;
 
   // Preserve search focus & caret when filtering live
   const wasFocused = document.activeElement && document.activeElement.id === "route-filter-input";
@@ -3214,8 +3679,13 @@ function renderRollupList() {
     const inp = $("#route-filter-input");
     if (inp) {
       inp.focus();
-      if (selStart != null) inp.setSelectionRange(selStart, selStart);
-      routeAcIdx = renderFilterAutocomplete("#route-filter-input", "#route-filter-ac", "routes", -1);
+      if (selStart != null && !keepAcClosed) inp.setSelectionRange(selStart, selStart);
+      if (keepAcClosed) {
+        routeAcIdx = -1;
+        hideFilterAutocomplete("#route-filter-ac");
+      } else {
+        routeAcIdx = renderFilterAutocomplete("#route-filter-input", "#route-filter-ac", "routes", -1);
+      }
     }
   }
 }
@@ -3386,7 +3856,14 @@ function renderHabitColorSwatches() {
   if (!qcColorDirty) syncQuickCreateColor(finalSwatches[0]);
 }
 
-function syncRollupExistingMatch({ autofill = false } = {}) {
+function highlightActiveRollupRow() {
+  const activeId = String($("#rf-edit-id")?.value || "");
+  $$("#rollup-list .route-cluster-row[data-edit-rollup]").forEach((row) => {
+    row.classList.toggle("is-editing", Boolean(activeId && row.dataset.editRollup === activeId));
+  });
+}
+
+function syncRollupExistingMatch({ autofill = false, resetMissing = false } = {}) {
   const hint = $("#rf-existing-hint");
   const saveBtn = $("#btn-save-rollup");
   const editId = $("#rf-edit-id")?.value;
@@ -3414,6 +3891,10 @@ function syncRollupExistingMatch({ autofill = false } = {}) {
     }
     if (saveBtn) saveBtn.textContent = t("btn_update");
   } else {
+    if (resetMissing) {
+      if ($("#rf-sign")) $("#rf-sign").value = "1";
+      if ($("#rf-weight")) $("#rf-weight").value = "1";
+    }
     if (hint) hint.classList.add("hidden");
     if (saveBtn) saveBtn.textContent = t("btn_connect");
   }
@@ -3422,12 +3903,15 @@ function syncRollupExistingMatch({ autofill = false } = {}) {
 function resetRollupForm() {
   const idEl = $("#rf-edit-id");
   if (idEl) idEl.value = "";
+  const signEl = $("#rf-sign");
+  if (signEl) signEl.value = "1";
   const wEl = $("#rf-weight");
   if (wEl) wEl.value = "1";
   const saveBtn = $("#btn-save-rollup");
   if (saveBtn) saveBtn.textContent = t("btn_connect");
   const cancelBtn = $("#btn-cancel-rollup");
   if (cancelBtn) cancelBtn.classList.add("hidden");
+  highlightActiveRollupRow();
   syncRollupExistingMatch({ autofill: true });
 }
 
@@ -3442,6 +3926,11 @@ function populateRollupForm(edge) {
   $("#btn-cancel-rollup").classList.remove("hidden");
   const hint = $("#rf-existing-hint");
   if (hint) hint.classList.add("hidden");
+  highlightActiveRollupRow();
+  const form = $("#rollup-form");
+  if (form && typeof form.scrollIntoView === "function") {
+    form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
   $("#rf-weight").focus();
   $("#rf-weight").select();
 }
@@ -3574,6 +4063,78 @@ function renderHabitNameMatches(opts = {}) {
 function buildFilterSuggestions(query, mode = "today") {
   const q = String(query || "").trim().toLowerCase();
   const list = state.habits || [];
+  if (mode === "routes") {
+    const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
+    const habitById = {};
+    for (const h of list) habitById[h.id] = h;
+    for (const h of state.archivedHabits || []) {
+      if (!habitById[h.id]) habitById[h.id] = h;
+    }
+    const edgeCountByHabit = new Map();
+    for (const e of rollups) {
+      edgeCountByHabit.set(e.source_id, (edgeCountByHabit.get(e.source_id) || 0) + 1);
+      edgeCountByHabit.set(e.target_id, (edgeCountByHabit.get(e.target_id) || 0) + 1);
+    }
+
+    const habItems = [];
+    const seenH = new Set();
+    for (const h of list) {
+      const cnt = edgeCountByHabit.get(h.id) || 0;
+      if (!cnt) continue;
+      const low = String(h.name || "").toLowerCase();
+      if (!q || low.includes(q)) {
+        const k = `h:${low}`;
+        if (seenH.has(k)) continue;
+        seenH.add(k);
+        const rank = q ? (low === q ? 0 : low.startsWith(q) ? 1 : 2) : 2;
+        habItems.push({
+          kind: "habit",
+          label: h.name,
+          value: h.name,
+          color: h.color,
+          meta: cnt === 1 ? t("route_rules_one") : t("route_rules_many", { n: cnt }),
+          rank,
+          cnt,
+        });
+      }
+    }
+    habItems.sort((a, b) => a.rank - b.rank || b.cnt - a.cnt || a.label.localeCompare(b.label));
+
+    const edgeItems = [];
+    for (const e of rollups) {
+      const sName = String(e.source_name || (habitById[e.source_id] && habitById[e.source_id].name) || e.source_id);
+      const dName = String(e.target_name || (habitById[e.target_id] && habitById[e.target_id].name) || e.target_id);
+      const sLow = sName.toLowerCase();
+      const dLow = dName.toLowerCase();
+      const pairHay = `${sLow} ${dLow} ${sLow} -> ${dLow} ${sLow} → ${dLow}`;
+      if (q && !sLow.includes(q) && !dLow.includes(q) && !pairHay.includes(q)) continue;
+      const dstH = habitById[e.target_id];
+      const srcH = habitById[e.source_id];
+      const tKind = (dstH && dstH.kind) || "neutral";
+      const w = Number(e.weight || 0);
+      const exactSide = q && (sLow === q || dLow === q);
+      const startsSide = q && (sLow.startsWith(q) || dLow.startsWith(q));
+      const rank = q ? (exactSide ? 0 : startsSide ? 1 : 2) : 2;
+      edgeItems.push({
+        kind: "edge",
+        edgeId: e.id,
+        label: `${sName} → ${dName}`,
+        value: `${sName} → ${dName}`,
+        color: (srcH && srcH.color) || "var(--muted)",
+        targetColor: (dstH && dstH.color) || "var(--muted)",
+        meta: `${w >= 0 ? "+" : ""}${fmtNum(w)}`,
+        metaCls: edgeValenceChipClass(w, tKind),
+        mag: Math.abs(w),
+        rank,
+      });
+    }
+    edgeItems.sort((a, b) => a.rank - b.rank || b.mag - a.mag || a.label.localeCompare(b.label));
+
+    const topHabits = habItems.slice(0, q ? 3 : 4);
+    const maxEdges = q ? 10 : 6;
+    return [...topHabits, ...edgeItems.slice(0, maxEdges)];
+  }
+
   const items = [];
   const seen = new Set();
   for (const h of list) {
@@ -3640,24 +4201,38 @@ function renderFilterAutocomplete(inputSel, boxSel, mode, activeIdxRef, opts = {
     return -1;
   }
   const items = buildFilterSuggestions(q, mode);
-  // Hide if single exact match already equals current input value
-  if (!items.length || (items.length === 1 && items[0].value.toLowerCase() === q.toLowerCase())) {
+  // Hide if single exact non-edge match already equals current input value
+  if (
+    !items.length ||
+    (items.length === 1 && items[0].kind !== "edge" && items[0].value.toLowerCase() === q.toLowerCase())
+  ) {
     box.classList.add("hidden");
     box.innerHTML = "";
     return -1;
   }
   const nextIdx = activeIdxRef >= 0 && activeIdxRef < items.length ? activeIdxRef : opts.autoSelectFirst ? 0 : -1;
   box.innerHTML = items
-    .map(
-      (it, idx) => `
+    .map((it, idx) => {
+      if (it.kind === "edge") {
+        return `
+      <button type="button" class="ac-item ac-item-edge${idx === nextIdx ? " is-active" : ""}" data-ac-edge="${esc(it.edgeId)}">
+        <span class="row-inline" style="min-width:0;gap:6px;">
+          <span class="ev-dot" style="background:${esc(it.color)}"></span>
+          <span class="ac-label">${esc(it.label)}</span>
+          <span class="ev-dot" style="background:${esc(it.targetColor)}"></span>
+        </span>
+        <span class="chip ${esc(it.metaCls)}">${esc(it.meta)}</span>
+      </button>`;
+      }
+      return `
       <button type="button" class="ac-item${idx === nextIdx ? " is-active" : ""}" data-ac-val="${esc(it.value)}">
         <span class="row-inline" style="min-width:0;gap:7px;">
           <span class="ev-dot" style="background:${esc(it.color)}"></span>
           <span class="ac-label">${esc(it.label)}</span>
         </span>
         <span class="ac-meta mono">${esc(it.meta)}</span>
-      </button>`
-    )
+      </button>`;
+    })
     .join("");
   box.classList.remove("hidden");
   return nextIdx;
@@ -3872,18 +4447,10 @@ function pickDefaultRouteTarget(sourceId) {
 
 function syncEdgeSourceToHabit(habitId) {
   if (!habitId || state.habits.length < 2) return;
-  const rfSrc = $("#rf-source");
-  const rfDst = $("#rf-target");
-  if (rfSrc && rfDst) {
-    rfSrc.value = habitId;
-    if (!rfDst.value || rfDst.value === habitId) rfDst.value = pickDefaultRouteTarget(habitId);
-  }
-  const hSrc = $("#hyp-source");
-  const hDst = $("#hyp-target");
-  if (hSrc && hDst) {
-    hSrc.value = habitId;
-    if (!hDst.value || hDst.value === habitId) hDst.value = pickDefaultRouteTarget(habitId);
-  }
+  const validIds = new Set((state.habits || []).map((h) => h.id));
+  if (!validIds.has(habitId)) return;
+  const pair = findStrongestRollupPair(habitId, validIds);
+  applyRoutingPairSelection(pair.src, pair.dst, { openCluster: false });
 }
 
 function populateHabitForm(habitId, opts = {}) {
@@ -3950,7 +4517,7 @@ const CHART_MIN_HR = -60 * 24;
 const CHART_MAX_HR = 8 * 24;
 
 function getPresetChartView(zoom, nowHr = 12) {
-  if (zoom === "h24") return { startHr: -2, endHr: 28 };
+  if (zoom === "h24") return { startHr: 0, endHr: 24 };
   if (zoom === "w8") return { startHr: -54 * 24, endHr: 24 + 96 };
   return { startHr: -13 * 24, endHr: Math.max(24 + 48, nowHr + 48) };
 }
@@ -3981,7 +4548,9 @@ function syncChartPresetButtons() {
   if (nowBtn && v) {
     const meta = state.lastTimelineMeta || {};
     const nowHr = meta.now_hr != null ? Number(meta.now_hr) : 12;
-    const isNowCentered = nowHr >= v.startHr + span * 0.1 && nowHr <= v.endHr - span * 0.04;
+    const padLeft = v.startHr < 0 ? span * 0.08 : 0;
+    const padRight = v.endHr > 24 ? span * 0.04 : 0;
+    const isNowCentered = nowHr >= v.startHr + padLeft && nowHr <= v.endHr - padRight;
     nowBtn.classList.toggle("hidden", isNowCentered);
   }
 }
@@ -4721,10 +5290,26 @@ function renderWeekMatrix(dates, weekMatrix, endDay) {
     return;
   }
 
-  // Fold inactive (all-zero) rows in this 7-day window cleanly so rare 3-6 month habits never bloat the table!
+  // Fold beyond Top-10 active rows (plus inactive rows) behind one clean toggle so Befinden stays in view!
+  const MATRIX_FOLD_LIMIT = 10;
   const activeRows = weekMatrix.filter((r) => (r.days || []).some((c) => Number(c.effective || 0) !== 0));
   const inactiveRows = weekMatrix.filter((r) => !(r.days || []).some((c) => Number(c.effective || 0) !== 0));
-  const shownRows = !activeRows.length || state.showInactiveMatrix ? weekMatrix : activeRows;
+  const baseRows = activeRows.length ? activeRows : weekMatrix;
+  const compactRows = baseRows.slice(0, MATRIX_FOLD_LIMIT);
+  if (
+    state.selectedMatrixHabitId &&
+    !compactRows.some((r) => r.habit_id === state.selectedMatrixHabitId)
+  ) {
+    const selRow = weekMatrix.find((r) => r.habit_id === state.selectedMatrixHabitId);
+    if (selRow) compactRows.push(selRow);
+  }
+  const hasFoldable = weekMatrix.length > compactRows.length;
+  const shownRows = !hasFoldable || state.showInactiveMatrix ? weekMatrix : compactRows;
+  const hiddenCount = Math.max(0, weekMatrix.length - compactRows.length);
+  const onlyInactiveHidden =
+    activeRows.length > 0 &&
+    activeRows.length <= MATRIX_FOLD_LIMIT &&
+    hiddenCount === inactiveRows.length;
 
   const dimsById = {};
   (state.stateDims || []).forEach((d) => { dimsById[d.id] = d; });
@@ -4756,14 +5341,17 @@ function renderWeekMatrix(dates, weekMatrix, endDay) {
     </tr>${cfRowHtml}`;
     })
     .join("");
-  const foldBar =
-    activeRows.length && inactiveRows.length
-      ? `<div class="matrix-fold-bar"><div class="dormant-toggle-row"><button type="button" class="btn ghost sm" data-toggle-inactive-matrix="1">${esc(
-          state.showInactiveMatrix
+  const foldBar = hasFoldable
+    ? `<div class="matrix-fold-bar"><div class="dormant-toggle-row"><button type="button" class="btn ghost sm" data-toggle-inactive-matrix="1">${esc(
+        state.showInactiveMatrix
+          ? onlyInactiveHidden
             ? t("matrix_hide_inactive", { n: inactiveRows.length })
-            : t("matrix_show_inactive", { n: inactiveRows.length })
-        )}</button></div></div>`
-      : "";
+            : t("matrix_collapse_more", { limit: compactRows.length })
+          : onlyInactiveHidden
+            ? t("matrix_show_inactive", { n: inactiveRows.length })
+            : t("matrix_show_more", { total: weekMatrix.length, n: hiddenCount })
+      )}</button></div></div>`
+    : "";
   wm.innerHTML = `<table class="matrix"><thead><tr><th>${esc(t("th_habit"))}</th>${headerDays}</tr></thead><tbody>${rows}</tbody></table>${foldBar}`;
   requestAnimationFrame(() => {
     if (prevScrollLeft !== null && wm.scrollWidth > wm.clientWidth) {
@@ -5589,7 +6177,7 @@ function bindEvents() {
     }
   });
 
-  // Quick-pick existing #tag chips in Mood / Custom Log / Edit Entry / Retro note fields
+  // Quick-pick existing #tag chips + inline # autocomplete in Todos, Mood, Custom Log, Edit Entry & Retro!
   document.body.addEventListener("click", (e) => {
     const chip = e.target.closest("[data-tag-pick]");
     if (!chip) return;
@@ -5598,13 +6186,16 @@ function bindEvents() {
     renderTagSuggestChips(chip.dataset.tagBox, chip.dataset.tagInput);
   });
   [
+    ["#tk-tag-chips", "#tk-title"],
     ["#mood-tag-chips", "#mood-note"],
     ["#cl-tag-chips", "#cl-note"],
     ["#ee-tag-chips", "#ee-note"],
     ["#retro-tag-chips", "#retro-note"],
   ].forEach(([boxSel, inpSel]) => {
     const inp = $(inpSel);
-    if (inp) inp.addEventListener("input", () => renderTagSuggestChips(boxSel, inpSel));
+    if (!inp) return;
+    inp.addEventListener("input", () => renderTagSuggestChips(boxSel, inpSel));
+    attachHashTagAutocomplete(inp, boxSel, inpSel);
   });
 
   // Custom log modal
@@ -7098,10 +7689,16 @@ function bindEvents() {
       }
       if ((e.key === "Enter" || e.key === "Tab") && items.length && routeAcIdx >= 0 && items[routeAcIdx]) {
         e.preventDefault();
-        const val = items[routeAcIdx].dataset.acVal || "";
+        const chosen = items[routeAcIdx];
+        if (chosen.dataset.acEdge) {
+          const edge = (state.edges || []).find((x) => String(x.id) === String(chosen.dataset.acEdge));
+          hideFilterAutocomplete("#route-filter-ac");
+          if (edge) populateRollupForm(edge);
+          return;
+        }
+        const val = chosen.dataset.acVal || "";
         state.routeFilterQuery = val;
-        hideFilterAutocomplete("#route-filter-ac");
-        renderRollupList();
+        renderRollupList({ keepAcClosed: true });
         return;
       }
       if (e.key === "Escape") {
@@ -7109,17 +7706,24 @@ function bindEvents() {
           hideFilterAutocomplete("#route-filter-ac");
         } else if (state.routeFilterQuery) {
           state.routeFilterQuery = "";
-          renderRollupList();
+          renderRollupList({ keepAcClosed: true });
         }
       }
     });
     rollupListEl.addEventListener("mousedown", (e) => {
+      const edgeItem = e.target.closest("#route-filter-ac .ac-item[data-ac-edge]");
+      if (edgeItem) {
+        e.preventDefault();
+        const edge = (state.edges || []).find((x) => String(x.id) === String(edgeItem.dataset.acEdge));
+        hideFilterAutocomplete("#route-filter-ac");
+        if (edge) populateRollupForm(edge);
+        return;
+      }
       const item = e.target.closest("#route-filter-ac .ac-item[data-ac-val]");
       if (!item) return;
       e.preventDefault();
       state.routeFilterQuery = item.dataset.acVal || "";
-      hideFilterAutocomplete("#route-filter-ac");
-      renderRollupList();
+      renderRollupList({ keepAcClosed: true });
     });
     rollupListEl.addEventListener("click", (e) => {
       if (e.target && e.target.id === "btn-clear-graph-focus") {

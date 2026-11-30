@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v=108" />
 </head>
 <body>
   <header class="topbar">
@@ -84,8 +84,8 @@
           <input type="number" id="qc-target" step="any" data-i18n-placeholder="qc_target_ph" placeholder="Ziel (opt.)" class="num-sm hidden" />
           <select id="qc-period" data-i18n-title="qc_period_title" title="Zeitraum" class="hidden">
             <option value="day" selected data-i18n="per_day_short">/ Tag</option>
-            <option value="week" data-i18n="per_week_short">/ Woche</option>
-            <option value="month" data-i18n="per_month_short">/ Monat</option>
+            <option value="week" data-i18n="per_week_short">/ 7T</option>
+            <option value="month" data-i18n="per_month_short">/ 30T</option>
           </select>
           <button type="submit" class="btn primary sm" data-i18n="btn_create">Anlegen</button>
         </form>
@@ -146,6 +146,7 @@
           <button type="submit" class="btn primary sm" id="tk-submit-btn" data-i18n="tk_add_btn">+</button>
           <button type="button" class="btn ghost sm hidden" id="tk-edit-cancel" data-i18n-title="tk_edit_cancel_title" title="Bearbeiten abbrechen (Esc)">×</button>
         </form>
+        <div id="tk-tag-chips" class="tag-suggest-row tk-tag-chips hidden"></div>
         <div id="tasks-habit-pills" class="task-habit-pills hidden"></div>
         <div id="tasks-actionable-list" class="task-list"></div>
         <div id="tasks-more-wrap" class="task-more-wrap hidden"></div>
@@ -261,8 +262,8 @@
                 <span data-i18n="lbl_period">Zeitraum</span>
                 <select id="hf-period">
                   <option value="day" selected data-i18n="opt_per_day">pro Tag</option>
-                  <option value="week" data-i18n="opt_per_week">pro Woche (Mo–So)</option>
-                  <option value="month" data-i18n="opt_per_month">pro Monat</option>
+                  <option value="week" data-i18n="opt_per_week">letzte 7 Tage</option>
+                  <option value="month" data-i18n="opt_per_month">letzte 30 Tage</option>
                 </select>
               </label>
               <div class="unit-step-pair">
@@ -959,11 +960,11 @@
   </nav>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/i18n.js"></script>
-  <script src="/static/qr.js"></script>
-  <script src="/static/local-engine.js"></script>
-  <script src="/static/e2ee-sync.js"></script>
-  <script src="/static/graph-view.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/i18n.js?v=108"></script>
+  <script src="/static/qr.js?v=108"></script>
+  <script src="/static/local-engine.js?v=108"></script>
+  <script src="/static/e2ee-sync.js?v=108"></script>
+  <script src="/static/graph-view.js?v=108"></script>
+  <script src="/static/app.js?v=108"></script>
 </body>
 </html>
