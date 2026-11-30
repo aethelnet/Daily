@@ -200,7 +200,6 @@ def export_local_state_for_vault(db_path: Path = DEFAULT_DB_PATH) -> dict[str, A
             "quiet_hours_end",
             "nudge_mode",
             "routing_mode",
-            "period_window",
             "followup_enabled",
             "task_nudges_enabled",
             "mood_groups",
@@ -566,11 +565,6 @@ def merge_remote_state_into_db(remote: dict[str, Any], db_path: Path = DEFAULT_D
             conn.execute(
                 "INSERT OR REPLACE INTO settings(key, value) VALUES('task_nudges_enabled', ?)",
                 ("1" if str(rem_settings["task_nudges_enabled"]) != "0" else "0",),
-            )
-        if rem_settings.get("period_window") in {"rolling", "calendar"}:
-            conn.execute(
-                "INSERT OR REPLACE INTO settings(key, value) VALUES('period_window', ?)",
-                (str(rem_settings["period_window"]),),
             )
 
     return stats

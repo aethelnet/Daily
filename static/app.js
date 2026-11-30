@@ -95,14 +95,7 @@ function computeMoodComposite(ratings, dimsById) {
 const windowLabel = (w) => t(`win_short_${w || "any"}`);
 const weekdayShort = (idx) => t(`wd_${idx}`);
 const periodShort = (p) => (p === "week" ? t("per_badge_week") : p === "month" ? t("per_badge_month") : "");
-const periodSub = (p) => {
-  const win = state.todayData?.period_window || state.settings?.period_window || "rolling";
-  if (win === "rolling") {
-    if (p === "week") return t("per_sub_week_rolling");
-    if (p === "month") return t("per_sub_month_rolling");
-  }
-  return t(`per_sub_${p || "day"}`);
-};
+const periodSub = (p) => t(`per_sub_${p || "day"}`);
 
 const state = {
   tab: "today",
@@ -485,7 +478,6 @@ async function loadToday() {
     state.tags = meta.tags || [];
     localStorage.setItem(`daily_today_cache_${state.day}`, JSON.stringify(data));
     syncRoutingModeUI(data.routing_mode || state.settings.routing_mode || "observed");
-    syncPeriodWindowUI(data.period_window || state.settings.period_window || "rolling");
     syncNudgeModeUI(state.settings.nudge_mode || "observed");
     renderToday(data);
     if (!qcColorDirty) syncQuickCreateColor();
@@ -2980,17 +2972,6 @@ function syncRoutingModeUI(mode) {
   });
 }
 
-function syncPeriodWindowUI(win) {
-  const eff = win === "calendar" ? "calendar" : "rolling";
-  $$("[data-period-window]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.periodWindow === eff);
-  });
-  const wkOpt = $("#hf-period option[value='week']");
-  const moOpt = $("#hf-period option[value='month']");
-  if (wkOpt) wkOpt.textContent = eff === "calendar" ? t("opt_per_week_cal") : t("opt_per_week");
-  if (moOpt) moOpt.textContent = eff === "calendar" ? t("opt_per_month_cal") : t("opt_per_month");
-}
-
 function renderLanPairingPanel(pairInfo) {
   const lanClientFields = $("#sync-lan-client-fields");
   if (pairInfo && pairInfo.standalone) {
@@ -3371,7 +3352,6 @@ function renderSetup(pairInfo = null, e2eeInfo = null) {
   const setTkEl = $("#set-task-nudges");
   if (setTkEl) setTkEl.checked = state.settings.task_nudges_enabled !== "0";
   syncRoutingModeUI(state.settings.routing_mode || "observed");
-  syncPeriodWindowUI(state.settings.period_window || "rolling");
   syncNudgeModeUI(state.settings.nudge_mode || "observed");
 
   // Populate edge selects (prefer a sensible non-self target, e.g. a Mehr goal over a Weniger limit)
@@ -7856,26 +7836,6 @@ function bindEvents() {
           state.graphEdges = setupRes.active_graph_edges || setupRes.edges || state.edges;
           renderRoutingGraph(0.35);
         }
-      } catch (err) {
-        toast(t("err_prefix", { msg: err.message }));
-      }
-    });
-  }
-  // 3) Global period window for weekly/monthly limits & goals (Rolling 7d/30d default vs Calendar Mon-Sun)
-  const periodSwitch = $("#period-window-switch");
-  if (periodSwitch) {
-    periodSwitch.addEventListener("click", async (e) => {
-      const btn = e.target.closest("[data-period-window]");
-      if (!btn) return;
-      const win = btn.dataset.periodWindow === "calendar" ? "calendar" : "rolling";
-      syncPeriodWindowUI(win);
-      try {
-        state.settings = await api("/api/settings", {
-          method: "PATCH",
-          body: JSON.stringify({ period_window: win }),
-        });
-        toast(win === "calendar" ? t("period_win_calendar_toast") : t("period_win_rolling_toast"));
-        await loadToday();
       } catch (err) {
         toast(t("err_prefix", { msg: err.message }));
       }

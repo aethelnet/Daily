@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=107" />
+  <link rel="stylesheet" href="/static/style.css?v=108" />
 </head>
 <body>
   <header class="topbar">
@@ -84,8 +84,8 @@
           <input type="number" id="qc-target" step="any" data-i18n-placeholder="qc_target_ph" placeholder="Ziel (opt.)" class="num-sm hidden" />
           <select id="qc-period" data-i18n-title="qc_period_title" title="Zeitraum" class="hidden">
             <option value="day" selected data-i18n="per_day_short">/ Tag</option>
-            <option value="week" data-i18n="per_week_short">/ Woche</option>
-            <option value="month" data-i18n="per_month_short">/ Monat</option>
+            <option value="week" data-i18n="per_week_short">/ 7T</option>
+            <option value="month" data-i18n="per_month_short">/ 30T</option>
           </select>
           <button type="submit" class="btn primary sm" data-i18n="btn_create">Anlegen</button>
         </form>
@@ -262,8 +262,8 @@
                 <span data-i18n="lbl_period">Zeitraum</span>
                 <select id="hf-period">
                   <option value="day" selected data-i18n="opt_per_day">pro Tag</option>
-                  <option value="week" data-i18n="opt_per_week">pro Woche (7T)</option>
-                  <option value="month" data-i18n="opt_per_month">pro Monat (30T)</option>
+                  <option value="week" data-i18n="opt_per_week">letzte 7 Tage</option>
+                  <option value="month" data-i18n="opt_per_month">letzte 30 Tage</option>
                 </select>
               </label>
               <div class="unit-step-pair">
@@ -376,13 +376,6 @@
             <p class="muted sm-text" data-i18n-html="routing_desc_html">
               Alles kann frei auf alles andere routen: z. B. <code>Bild gemalt +1 → Kreativ</code> oder <code>Kaffee −1 → Schlaf</code>.
             </p>
-            <div class="row-inline" style="margin:6px 0 10px;padding:7px 10px;border:1px solid var(--border);border-radius:10px;justify-content:space-between;flex-wrap:wrap;gap:8px;background:var(--surface-2,transparent);">
-              <span class="muted sm-text" data-i18n="period_win_lbl" title="Gilt global für alle Wochen- und Monatsziele/-limits">Wochen-/Monats-Fenster:</span>
-              <div class="mode-switch" id="period-window-switch" role="group" data-i18n-title="period_win_title" title="Rollierend (Standard): ehrliche letzte 7 / 30 Tage ohne Montags-Reset. Kalender: feste Mo–So / Monat-Wochen.">
-                <button type="button" class="mode-btn active" data-period-window="rolling" data-i18n="period_win_rolling">Letzte 7T / 30T</button>
-                <button type="button" class="mode-btn" data-period-window="calendar" data-i18n="period_win_calendar">Kalender (Mo–So)</button>
-              </div>
-            </div>
             <form id="rollup-form" class="edge-form">
               <input type="hidden" id="rf-edit-id" />
               <select id="rf-source" required></select>
@@ -967,11 +960,11 @@
   </nav>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/i18n.js?v=107"></script>
-  <script src="/static/qr.js?v=107"></script>
-  <script src="/static/local-engine.js?v=107"></script>
-  <script src="/static/e2ee-sync.js?v=107"></script>
-  <script src="/static/graph-view.js?v=107"></script>
-  <script src="/static/app.js?v=107"></script>
+  <script src="/static/i18n.js?v=108"></script>
+  <script src="/static/qr.js?v=108"></script>
+  <script src="/static/local-engine.js?v=108"></script>
+  <script src="/static/e2ee-sync.js?v=108"></script>
+  <script src="/static/graph-view.js?v=108"></script>
+  <script src="/static/app.js?v=108"></script>
 </body>
 </html>
