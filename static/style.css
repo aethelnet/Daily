@@ -726,6 +726,27 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
 .habit-group-head:hover { background: var(--surface-hover); }
 .habit-group[open] > .habit-group-head { border-bottom: 1px solid var(--border); }
 .habit-group.is-dragging > .habit-group-head { cursor: grabbing; touch-action: none; }
+.retro-group { margin-bottom: 6px; }
+.retro-group-head { cursor: pointer; padding: 6px 10px; }
+.retro-group-items { padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.group-dissolve-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.12s var(--ease), color 0.12s var(--ease), background 0.12s var(--ease);
+}
+.group-dissolve-btn:hover {
+  opacity: 1;
+  color: var(--text);
+  background: var(--border);
+}
 .habit-group-items {
   display: flex;
   flex-direction: column;
