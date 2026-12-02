@@ -94,7 +94,8 @@ function computeMoodComposite(ratings, dimsById) {
 }
 const windowLabel = (w) => t(`win_short_${w || "any"}`);
 const weekdayShort = (idx) => t(`wd_${idx}`);
-const periodShort = (p) => (p === "week" ? t("per_badge_week") : p === "month" ? t("per_badge_month") : "");
+const periodShort = (p) =>
+  p === "24h" ? t("per_badge_24h") : p === "week" ? t("per_badge_week") : p === "month" ? t("per_badge_month") : "";
 const periodSub = (p) => t(`per_sub_${p || "day"}`);
 
 const state = {
@@ -1101,7 +1102,7 @@ function isHabitDormantNow(h, selectedIds, connectedToSelected) {
   if (Number(h.direct || 0) !== 0 || Number(h.routed || 0) !== 0) return false;
   if (selectedIds.includes(h.id) || connectedToSelected.has(h.id)) return false;
   if (Number(h.days_since_created ?? 0) < 7) return false;
-  if (h.target != null && (h.target_period || "day") === "day") return false;
+  if (h.target != null && ((h.target_period || "day") === "day" || h.target_period === "24h")) return false;
   const med = h.median_interval_days != null ? Number(h.median_interval_days) : null;
   const sinceLast = h.days_since_last != null ? Number(h.days_since_last) : null;
   // Rare multi-week / multi-month cadence (e.g. Psilocybin every 3-6 months): fold right away until ~72% of cycle elapsed!
@@ -1162,7 +1163,7 @@ function computeSmartScore(h, ctx) {
   const peakDoneNow = !isOpenTargetGoal && !isGoalMet && h.kind !== "max" && h.kind !== "measure" && isLoggedInCurrentPeakWindow(h);
 
   if (isOpenTargetGoal) {
-    score += (h.target_period || "day") === "day" ? 110 : 85;
+    score += (h.target_period || "day") === "day" || h.target_period === "24h" ? 110 : 85;
     if (h.status === "in_progress") score += 12;
   }
   if (h.kind === "measure") {
@@ -6613,7 +6614,16 @@ function bindEvents() {
   let moodDragPointerId = null;
   let moodDragStartX = 0;
   let moodDragStartY = 0;
+  let moodLastClientY = 0;
   let moodHoldTimer = null;
+  let moodAutoScrollRaf = null;
+
+  const stopMoodAutoScroll = () => {
+    if (moodAutoScrollRaf != null) {
+      cancelAnimationFrame(moodAutoScrollRaf);
+      moodAutoScrollRaf = null;
+    }
+  };
 
   const clearMoodPendingDrag = () => {
     if (moodHoldTimer) {
@@ -6621,6 +6631,49 @@ function bindEvents() {
       moodHoldTimer = null;
     }
     moodPendingRow = null;
+  };
+
+  const updateMoodDragAt = (clientY) => {
+    if (!moodDragRow) return;
+    const rows = Array.from(moodAxesList.querySelectorAll(".mood-axis[data-dim-id]"));
+    for (const r of rows) {
+      if (r === moodDragRow) continue;
+      const rect = r.getBoundingClientRect();
+      const mid = rect.top + rect.height / 2;
+      if (clientY < mid && r.compareDocumentPosition(moodDragRow) & Node.DOCUMENT_POSITION_FOLLOWING) {
+        moodAxesList.insertBefore(moodDragRow, r);
+        break;
+      } else if (clientY > mid && moodDragRow.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING) {
+        moodAxesList.insertBefore(moodDragRow, r.nextSibling);
+        break;
+      }
+    }
+  };
+
+  const stepMoodAutoScroll = () => {
+    if (!moodDragRow) {
+      moodAutoScrollRaf = null;
+      return;
+    }
+    const scroller = moodAxesList.closest(".modal-card");
+    if (scroller && scroller.scrollHeight > scroller.clientHeight + 2) {
+      const sRect = scroller.getBoundingClientRect();
+      const edgeZone = Math.min(72, Math.max(48, sRect.height * 0.16));
+      let dy = 0;
+      if (moodLastClientY < sRect.top + edgeZone && scroller.scrollTop > 0) {
+        const t = Math.min(1, Math.max(0, (sRect.top + edgeZone - moodLastClientY) / edgeZone));
+        dy = -(3 + 12 * t * t);
+      } else if (moodLastClientY > sRect.bottom - edgeZone && scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1) {
+        const t = Math.min(1, Math.max(0, (moodLastClientY - (sRect.bottom - edgeZone)) / edgeZone));
+        dy = 3 + 12 * t * t;
+      }
+      if (dy !== 0) {
+        const prev = scroller.scrollTop;
+        scroller.scrollTop += dy;
+        if (scroller.scrollTop !== prev) updateMoodDragAt(moodLastClientY);
+      }
+    }
+    moodAutoScrollRaf = requestAnimationFrame(stepMoodAutoScroll);
   };
 
   const activateMoodAxisDrag = (row, pointerId) => {
@@ -6632,10 +6685,13 @@ function bindEvents() {
     if (navigator.vibrate) {
       try { navigator.vibrate(10); } catch {}
     }
+    stopMoodAutoScroll();
+    moodAutoScrollRaf = requestAnimationFrame(stepMoodAutoScroll);
   };
 
   const finishMoodAxisDrag = async () => {
     clearMoodPendingDrag();
+    stopMoodAutoScroll();
     if (!moodDragRow) return;
     moodDragRow.classList.remove("is-dragging");
     if (moodDragPointerId != null) {
@@ -6698,7 +6754,10 @@ function bindEvents() {
     if (e.target.closest(".mood-axis:not(.is-editing)")) e.preventDefault();
   });
   moodAxesList.addEventListener("touchmove", (e) => {
-    if (moodDragRow) e.preventDefault();
+    if (moodDragRow) {
+      e.preventDefault();
+      if (e.touches && e.touches[0]) moodLastClientY = e.touches[0].clientY;
+    }
   }, { passive: false });
   moodAxesList.addEventListener("pointerdown", (e) => {
     if (state.editingDimId) return;
@@ -6710,6 +6769,7 @@ function bindEvents() {
     moodDragPointerId = e.pointerId;
     moodDragStartX = e.clientX;
     moodDragStartY = e.clientY;
+    moodLastClientY = e.clientY;
     if (e.pointerType === "touch") {
       moodHoldTimer = setTimeout(() => {
         if (moodPendingRow === row) activateMoodAxisDrag(row, e.pointerId);
@@ -6726,6 +6786,7 @@ function bindEvents() {
       }
       if (dy >= 5) {
         e.preventDefault();
+        moodLastClientY = e.clientY;
         activateMoodAxisDrag(moodPendingRow, e.pointerId);
       } else {
         return;
@@ -6733,19 +6794,8 @@ function bindEvents() {
     }
     if (!moodDragRow) return;
     e.preventDefault();
-    const rows = Array.from(moodAxesList.querySelectorAll(".mood-axis[data-dim-id]"));
-    for (const r of rows) {
-      if (r === moodDragRow) continue;
-      const rect = r.getBoundingClientRect();
-      const mid = rect.top + rect.height / 2;
-      if (e.clientY < mid && r.compareDocumentPosition(moodDragRow) & Node.DOCUMENT_POSITION_FOLLOWING) {
-        moodAxesList.insertBefore(moodDragRow, r);
-        break;
-      } else if (e.clientY > mid && moodDragRow.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING) {
-        moodAxesList.insertBefore(moodDragRow, r.nextSibling);
-        break;
-      }
-    }
+    moodLastClientY = e.clientY;
+    updateMoodDragAt(e.clientY);
   });
   moodAxesList.addEventListener("pointerup", finishMoodAxisDrag);
   moodAxesList.addEventListener("pointercancel", finishMoodAxisDrag);
@@ -7061,7 +7111,16 @@ function bindEvents() {
   let dragPointerId = null;
   let dragStartX = 0;
   let dragStartY = 0;
+  let dragLastClientY = 0;
   let holdTimer = null;
+  let dragAutoScrollRaf = null;
+
+  const stopHabitAutoScroll = () => {
+    if (dragAutoScrollRaf != null) {
+      cancelAnimationFrame(dragAutoScrollRaf);
+      dragAutoScrollRaf = null;
+    }
+  };
 
   const clearPendingDrag = () => {
     if (holdTimer) {
@@ -7081,6 +7140,111 @@ function bindEvents() {
       };
     });
 
+  const updateHabitDragAt = (clientY) => {
+    if (!dragEl) return;
+    if (dragMode === "group") {
+      const grps = Array.from(setupList.querySelectorAll(":scope > details.habit-group"));
+      for (const g of grps) {
+        if (g === dragEl) continue;
+        const rect = g.getBoundingClientRect();
+        const mid = rect.top + rect.height / 2;
+        if (clientY < mid && g.compareDocumentPosition(dragEl) & Node.DOCUMENT_POSITION_FOLLOWING) {
+          setupList.insertBefore(dragEl, g);
+          break;
+        } else if (clientY > mid && dragEl.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING) {
+          setupList.insertBefore(dragEl, g.nextSibling);
+          break;
+        }
+      }
+      return;
+    }
+
+    // Row drag: supports both flat list AND dragging cleanly across collapsible habit groups!
+    const groups = Array.from(setupList.querySelectorAll(":scope > details.habit-group"));
+    if (groups.length) {
+      let targetContainer = null;
+      for (const g of groups) {
+        const rect = g.getBoundingClientRect();
+        if (clientY >= rect.top - 6 && clientY <= rect.bottom + 6) {
+          if (!g.open) g.open = true;
+          targetContainer = g.querySelector(".habit-group-items");
+          break;
+        }
+      }
+      if (!targetContainer) {
+        const firstRect = groups[0].getBoundingClientRect();
+        const chosen = clientY < firstRect.top ? groups[0] : groups[groups.length - 1];
+        if (!chosen.open) chosen.open = true;
+        targetContainer = chosen.querySelector(".habit-group-items");
+      }
+      if (targetContainer) {
+        const sibs = Array.from(targetContainer.querySelectorAll(":scope > .setup-drag-row")).filter((r) => r !== dragEl);
+        let placed = false;
+        for (const r of sibs) {
+          const rect = r.getBoundingClientRect();
+          if (clientY < rect.top + rect.height / 2) {
+            targetContainer.insertBefore(dragEl, r);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) targetContainer.appendChild(dragEl);
+      }
+      return;
+    }
+
+    const rows = Array.from(setupList.querySelectorAll(".setup-drag-row"));
+    for (const r of rows) {
+      if (r === dragEl) continue;
+      const rect = r.getBoundingClientRect();
+      const mid = rect.top + rect.height / 2;
+      if (clientY < mid && r.compareDocumentPosition(dragEl) & Node.DOCUMENT_POSITION_FOLLOWING) {
+        setupList.insertBefore(dragEl, r);
+        break;
+      } else if (clientY > mid && dragEl.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING) {
+        setupList.insertBefore(dragEl, r.nextSibling);
+        break;
+      }
+    }
+  };
+
+  const stepHabitAutoScroll = () => {
+    if (!dragEl) {
+      dragAutoScrollRaf = null;
+      return;
+    }
+    const topbarEl = document.querySelector(".topbar");
+    const topEdge = topbarEl ? Math.max(0, topbarEl.getBoundingClientRect().bottom) : 0;
+    const mnavEl = document.querySelector(".mobile-nav");
+    const mnavRect = mnavEl ? mnavEl.getBoundingClientRect() : null;
+    const bottomEdge = mnavRect && mnavRect.height > 0 ? mnavRect.top : window.innerHeight;
+    const edgeZone = Math.min(92, Math.max(64, (bottomEdge - topEdge) * 0.16));
+    const listRect = setupList.getBoundingClientRect();
+
+    let dy = 0;
+    if (dragLastClientY < topEdge + edgeZone) {
+      if (window.scrollY > 0 && listRect.top < topEdge + 16) {
+        const t = Math.min(1, Math.max(0, (topEdge + edgeZone - dragLastClientY) / edgeZone));
+        dy = -(3 + 15 * t * t);
+      }
+    } else if (dragLastClientY > bottomEdge - edgeZone) {
+      const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+      if (window.scrollY < maxScroll - 1 && listRect.bottom > bottomEdge - 16) {
+        const t = Math.min(1, Math.max(0, (dragLastClientY - (bottomEdge - edgeZone)) / edgeZone));
+        dy = 3 + 15 * t * t;
+      }
+    }
+
+    if (dy !== 0) {
+      const prevY = window.scrollY;
+      window.scrollBy(0, dy);
+      if (window.scrollY !== prevY) {
+        updateHabitDragAt(dragLastClientY);
+      }
+    }
+    dragAutoScrollRaf = requestAnimationFrame(stepHabitAutoScroll);
+  };
+
   const activateHabitDrag = (el, mode, pointerId) => {
     clearPendingDrag();
     dragEl = el;
@@ -7091,10 +7255,13 @@ function bindEvents() {
     if (navigator.vibrate) {
       try { navigator.vibrate(10); } catch {}
     }
+    stopHabitAutoScroll();
+    dragAutoScrollRaf = requestAnimationFrame(stepHabitAutoScroll);
   };
 
   const finishHabitDrag = async () => {
     clearPendingDrag();
+    stopHabitAutoScroll();
     if (!dragEl) return;
     const wasGroup = dragMode === "group";
     dragEl.classList.remove("is-dragging");
@@ -7153,7 +7320,10 @@ function bindEvents() {
     if (e.target.closest(".setup-drag-row, .habit-group-head")) e.preventDefault();
   });
   setupList.addEventListener("touchmove", (e) => {
-    if (dragEl) e.preventDefault();
+    if (dragEl) {
+      e.preventDefault();
+      if (e.touches && e.touches[0]) dragLastClientY = e.touches[0].clientY;
+    }
   }, { passive: false });
   setupList.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
@@ -7168,6 +7338,7 @@ function bindEvents() {
     dragPointerId = e.pointerId;
     dragStartX = e.clientX;
     dragStartY = e.clientY;
+    dragLastClientY = e.clientY;
     if (e.pointerType === "touch") {
       holdTimer = setTimeout(() => {
         if (pendingEl === targetEl) activateHabitDrag(targetEl, mode, e.pointerId);
@@ -7184,6 +7355,7 @@ function bindEvents() {
       }
       if (dy >= 5) {
         e.preventDefault();
+        dragLastClientY = e.clientY;
         activateHabitDrag(pendingEl, pendingMode, e.pointerId);
       } else {
         return;
@@ -7191,73 +7363,15 @@ function bindEvents() {
     }
     if (!dragEl) return;
     e.preventDefault();
-    if (dragMode === "group") {
-      const grps = Array.from(setupList.querySelectorAll(":scope > details.habit-group"));
-      for (const g of grps) {
-        if (g === dragEl) continue;
-        const rect = g.getBoundingClientRect();
-        const mid = rect.top + rect.height / 2;
-        if (e.clientY < mid && g.compareDocumentPosition(dragEl) & Node.DOCUMENT_POSITION_FOLLOWING) {
-          setupList.insertBefore(dragEl, g);
-          break;
-        } else if (e.clientY > mid && dragEl.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING) {
-          setupList.insertBefore(dragEl, g.nextSibling);
-          break;
-        }
-      }
-      return;
-    }
-
-    // Row drag: supports both flat list AND dragging cleanly across collapsible habit groups!
-    const groups = Array.from(setupList.querySelectorAll(":scope > details.habit-group"));
-    if (groups.length) {
-      let targetContainer = null;
-      for (const g of groups) {
-        const rect = g.getBoundingClientRect();
-        if (e.clientY >= rect.top - 6 && e.clientY <= rect.bottom + 6) {
-          if (!g.open) g.open = true;
-          targetContainer = g.querySelector(".habit-group-items");
-          break;
-        }
-      }
-      if (!targetContainer) {
-        const firstRect = groups[0].getBoundingClientRect();
-        const chosen = e.clientY < firstRect.top ? groups[0] : groups[groups.length - 1];
-        if (!chosen.open) chosen.open = true;
-        targetContainer = chosen.querySelector(".habit-group-items");
-      }
-      if (targetContainer) {
-        const sibs = Array.from(targetContainer.querySelectorAll(":scope > .setup-drag-row")).filter((r) => r !== dragEl);
-        let placed = false;
-        for (const r of sibs) {
-          const rect = r.getBoundingClientRect();
-          if (e.clientY < rect.top + rect.height / 2) {
-            targetContainer.insertBefore(dragEl, r);
-            placed = true;
-            break;
-          }
-        }
-        if (!placed) targetContainer.appendChild(dragEl);
-      }
-      return;
-    }
-
-    const rows = Array.from(setupList.querySelectorAll(".setup-drag-row"));
-    for (const r of rows) {
-      if (r === dragEl) continue;
-      const rect = r.getBoundingClientRect();
-      const mid = rect.top + rect.height / 2;
-      if (e.clientY < mid && r.compareDocumentPosition(dragEl) & Node.DOCUMENT_POSITION_FOLLOWING) {
-        setupList.insertBefore(dragEl, r);
-        break;
-      } else if (e.clientY > mid && dragEl.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING) {
-        setupList.insertBefore(dragEl, r.nextSibling);
-        break;
-      }
-    }
+    dragLastClientY = e.clientY;
+    updateHabitDragAt(e.clientY);
   });
   setupList.addEventListener("pointerup", finishHabitDrag);
   setupList.addEventListener("pointercancel", finishHabitDrag);
+  window.addEventListener("blur", () => {
+    finishHabitDrag();
+    finishMoodAxisDrag();
+  });
   $("#archive-habit-list").addEventListener("click", async (e) => {
     const unarch = e.target.closest("[data-unarchive-id]");
     if (!unarch) return;
@@ -7934,7 +8048,10 @@ function bindEvents() {
   const handleEdgeClick = async (e) => {
     const del = e.target.closest("[data-del-edge]");
     if (del) {
-      await api(`/api/edges/${del.dataset.delEdge}`, { method: "DELETE" });
+      const delId = String(del.dataset.delEdge || "");
+      await api(`/api/edges/${delId}`, { method: "DELETE" });
+      if (String($("#rf-edit-id")?.value || "") === delId) resetRollupForm();
+      if (String($("#hyp-edit-id")?.value || "") === delId) resetHypForm();
       toast(t("edge_removed"));
       await loadSetup();
       return;
