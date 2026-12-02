@@ -195,23 +195,33 @@
     }
     out.state_dimensions.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
 
-    // 3. Edges (semantic key + LWW on updated_at)
+    // 3. Edges (semantic key + LWW on updated_at + deleted_at tombstones)
     const edgeKey = (e) => `${e.source_id}::${e.target_id}::${e.relation_type || "rollup"}::${e.context_window || "any"}`;
-    const edgeMap = Object.fromEntries(out.edges.map((e) => [edgeKey(e), e]));
+    const edgeMap = {};
     let maxId = out.next_id || 1;
+    for (const e of out.edges) {
+      edgeMap[edgeKey(e)] = e;
+      if (e.id >= maxId) maxId = e.id + 1;
+    }
     for (const re of remote.edges || []) {
       if (!habById[re.source_id] || !habById[re.target_id] || re.source_id === re.target_id) continue;
       const k = edgeKey(re);
       const le = edgeMap[k];
       const rUpd = re.updated_at || re.created_at || "";
+      const rDel = re.deleted_at || null;
       if (!le) {
-        const copy = { ...re, id: maxId++ };
+        const copy = { ...re, id: maxId++, deleted_at: rDel };
         out.edges.push(copy);
         edgeMap[k] = copy;
-      } else if (rUpd > (le.updated_at || le.created_at || "")) {
-        le.weight = Number(re.weight);
-        le.note = re.note || "";
-        le.updated_at = rUpd;
+      } else {
+        const lUpd = le.updated_at || le.created_at || "";
+        const lDel = le.deleted_at || null;
+        if (rUpd > lUpd || (rUpd === lUpd && rDel && !lDel)) {
+          le.weight = Number(re.weight);
+          le.note = re.note || "";
+          le.updated_at = rUpd;
+          le.deleted_at = rDel;
+        }
       }
     }
 

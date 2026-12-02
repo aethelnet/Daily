@@ -1453,6 +1453,162 @@ class TestDailyCore(unittest.TestCase):
         self.assertEqual(card_next["period_effective"], 1.0)
         self.assertEqual(card_next["status"], "within_limit")
 
+    def test_rolling_24h_period_across_midnight_and_history_fallback(self) -> None:
+        app = create_app(db_path=self.db, enable_nudge_loop=False)
+        client = TestClient(app)
+
+        # Create 24h max limit, 24h min goal ("Duschen"), and a child habit routing +1 into Duschen
+        lim = client.post(
+            "/api/habits",
+            json={"name": "Pause-Limit", "kind": "max", "target": 1, "target_period": "24h"},
+        ).json()
+        shower = client.post(
+            "/api/habits",
+            json={"name": "Duschen", "kind": "min", "target": 1, "target_period": "24h"},
+        ).json()
+        cold = client.post(
+            "/api/habits",
+            json={"name": "Kalt duschen", "kind": "neutral"},
+        ).json()
+        self.assertEqual(lim["target_period"], "24h")
+        self.assertEqual(shower["target_period"], "24h")
+        client.post(
+            "/api/edges",
+            json={"source_id": cold["id"], "target_id": shower["id"], "relation_type": "rollup", "weight": 1.0},
+        )
+
+        # Patch existing habit to/from 24h works cleanly
+        patched = client.patch(f"/api/habits/{lim['id']}", json={"target_period": "day"}).json()
+        self.assertEqual(patched["target_period"], "day")
+        patched2 = client.patch(f"/api/habits/{lim['id']}", json={"target_period": "24h"}).json()
+        self.assertEqual(patched2["target_period"], "24h")
+
+        # Late evening events before midnight on 2026-11-30
+        client.post("/api/events", json={"habit_id": lim["id"], "amount": 1, "occurred_at": "2026-11-30T23:30:00"})
+        client.post("/api/events", json={"habit_id": cold["id"], "amount": 1, "occurred_at": "2026-11-30T23:15:00"})
+
+        # At 00:15 right after midnight on 2026-12-01:
+        # - Pause-Limit still sees yesterday's 23:30 event (period_effective=1.0, effective=0.0, warning at 100% of max=1)
+        # - Duschen still sees routed 23:15 event -> status='met' (stays out of Fokus!)
+        s_after_mid = compute_day_summary(
+            day="2026-12-01",
+            db_path=self.db,
+            now_dt=datetime(2026, 12, 1, 0, 15, 0),
+        )
+        c_lim = next(h for h in s_after_mid["habits"] if h["id"] == lim["id"])
+        c_shw = next(h for h in s_after_mid["habits"] if h["id"] == shower["id"])
+        self.assertEqual(c_lim["effective"], 0.0)
+        self.assertEqual(c_lim["period_effective"], 1.0)
+        self.assertEqual(c_lim["status"], "warning")
+        self.assertEqual(c_shw["effective"], 0.0)
+        self.assertEqual(c_shw["period_effective"], 1.0)
+        self.assertEqual(c_shw["status"], "met")
+
+        # Logging Pause-Limit again at 00:20 immediately exceeds the 24h limit (no midnight loophole!)
+        client.post("/api/events", json={"habit_id": lim["id"], "amount": 1, "occurred_at": "2026-12-01T00:20:00"})
+        s_cheat = compute_day_summary(
+            day="2026-12-01",
+            db_path=self.db,
+            now_dt=datetime(2026, 12, 1, 0, 25, 0),
+        )
+        c_lim2 = next(h for h in s_cheat["habits"] if h["id"] == lim["id"])
+        self.assertEqual(c_lim2["effective"], 1.0)
+        self.assertEqual(c_lim2["period_effective"], 2.0)
+        self.assertEqual(c_lim2["status"], "exceeded")
+
+        # At 23:35 next evening (2026-12-01): both 23:15 & 23:30 from Nov 30 have rolled out!
+        s_later = compute_day_summary(
+            day="2026-12-01",
+            db_path=self.db,
+            now_dt=datetime(2026, 12, 1, 23, 35, 0),
+        )
+        c_lim3 = next(h for h in s_later["habits"] if h["id"] == lim["id"])
+        c_shw3 = next(h for h in s_later["habits"] if h["id"] == shower["id"])
+        self.assertEqual(c_lim3["period_effective"], 1.0)
+        self.assertEqual(c_lim3["status"], "warning")
+        self.assertEqual(c_shw3["period_effective"], 0.0)
+        self.assertEqual(c_shw3["status"], "pending")
+
+        # Browsing a past historical day (day != today) falls back cleanly to that calendar day's 24h
+        s_hist = compute_day_summary(
+            day="2026-11-30",
+            db_path=self.db,
+            now_dt=datetime(2026, 12, 2, 12, 0, 0),
+        )
+        c_lim_hist = next(h for h in s_hist["habits"] if h["id"] == lim["id"])
+        self.assertEqual(c_lim_hist["effective"], 1.0)
+        self.assertEqual(c_lim_hist["period_effective"], 1.0)
+
+    def test_edge_delete_and_retarget_tombstones_survive_e2ee_sync(self) -> None:
+        from daily.db import get_conn, list_edges
+        from daily.e2ee import export_local_state_for_vault, merge_remote_state_into_db
+
+        app = create_app(db_path=self.db, enable_nudge_loop=False)
+        client = TestClient(app)
+
+        a = client.post("/api/habits", json={"name": "Laufen", "kind": "neutral"}).json()
+        b = client.post("/api/habits", json={"name": "Sport", "kind": "min", "target": 1}).json()
+        c = client.post("/api/habits", json={"name": "Gesundheit", "kind": "min", "target": 1}).json()
+        e1 = client.post(
+            "/api/edges",
+            json={"source_id": a["id"], "target_id": b["id"], "relation_type": "rollup", "weight": 1.0},
+        ).json()
+        e2 = client.post(
+            "/api/edges",
+            json={"source_id": a["id"], "target_id": c["id"], "relation_type": "rollup", "weight": 0.5},
+        ).json()
+
+        # Backdate initial edges so subsequent mutations have strictly newer timestamps
+        with get_conn(self.db) as conn:
+            conn.execute("UPDATE habit_edges SET created_at = '2026-11-30T10:00:00', updated_at = '2026-11-30T10:00:00'")
+
+        # Snapshot older vault (simulating remote Gist / second device BEFORE delete & retarget)
+        stale_remote = export_local_state_for_vault(self.db)
+        peer_db = Path(self.tmp.name) / "peer_edges.db"
+        init_db(peer_db)
+        merge_remote_state_into_db(stale_remote, db_path=peer_db)
+        self.assertEqual(len(list_edges(db_path=peer_db)), 2)
+
+        # 1. Delete e2 (Laufen -> Gesundheit) and sync against stale_remote -> must NOT resurrect!
+        del_res = client.delete(f"/api/edges/{e2['id']}")
+        self.assertEqual(del_res.status_code, 200)
+        merge_remote_state_into_db(stale_remote, db_path=self.db)
+        live_after_del = list_edges(db_path=self.db)
+        self.assertEqual([(e["source_id"], e["target_id"]) for e in live_after_del], [(a["id"], b["id"])])
+
+        # 2. Edit e1 to retarget from Sport -> Gesundheit (revives Gesundheit target & tombstones Sport target!)
+        upd = client.patch(
+            f"/api/edges/{e1['id']}",
+            json={"source_id": a["id"], "target_id": c["id"], "relation_type": "rollup", "weight": 2.0},
+        )
+        self.assertEqual(upd.status_code, 200)
+        # Merge stale_remote again -> old Laufen->Sport must stay dead, Laufen->Gesundheit stays weight 2.0!
+        merge_remote_state_into_db(stale_remote, db_path=self.db)
+        live_after_retarget = list_edges(db_path=self.db)
+        self.assertEqual(
+            [(e["source_id"], e["target_id"], e["weight"]) for e in live_after_retarget],
+            [(a["id"], c["id"], 2.0)],
+        )
+
+        # 3. Propagate updated vault to peer_db -> peer drops Laufen->Sport and updates Laufen->Gesundheit=2.0
+        fresh_vault = export_local_state_for_vault(self.db)
+        merge_remote_state_into_db(fresh_vault, db_path=peer_db)
+        peer_live = list_edges(db_path=peer_db)
+        self.assertEqual(
+            [(e["source_id"], e["target_id"], e["weight"]) for e in peer_live],
+            [(a["id"], c["id"], 2.0)],
+        )
+
+        # 4. Re-creating previously tombstoned Laufen->Sport revives it cleanly
+        with get_conn(self.db) as conn:
+            conn.execute("UPDATE habit_edges SET updated_at = '2026-11-30T11:00:00'")
+        revived = client.post(
+            "/api/edges",
+            json={"source_id": a["id"], "target_id": b["id"], "relation_type": "rollup", "weight": 1.5},
+        )
+        self.assertEqual(revived.status_code, 200)
+        self.assertEqual(len(list_edges(db_path=self.db)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

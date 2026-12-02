@@ -357,7 +357,7 @@ def merge_remote_state_into_db(remote: dict[str, Any], db_path: Path = DEFAULT_D
                     )
                 stats["dimensions"] += 1
 
-        # 3. Edges (by semantic key, LWW on updated_at)
+        # 3. Edges (by semantic key, LWW on updated_at + deleted_at tombstones)
         for re_edge in remote.get("edges") or []:
             src, dst = re_edge.get("source_id"), re_edge.get("target_id")
             if not src or not dst or src == dst or src not in local_habits or dst not in local_habits:
@@ -365,6 +365,7 @@ def merge_remote_state_into_db(remote: dict[str, Any], db_path: Path = DEFAULT_D
             rt = re_edge.get("relation_type", "rollup")
             win = re_edge.get("context_window", "any")
             r_upd = re_edge.get("updated_at") or re_edge.get("created_at") or ts_now
+            r_del = re_edge.get("deleted_at") or None
             existing = conn.execute(
                 "SELECT * FROM habit_edges WHERE source_id=? AND target_id=? AND relation_type=? AND context_window=?",
                 (src, dst, rt, win),
@@ -372,18 +373,19 @@ def merge_remote_state_into_db(remote: dict[str, Any], db_path: Path = DEFAULT_D
             if not existing:
                 conn.execute(
                     """
-                    INSERT INTO habit_edges(source_id, target_id, relation_type, weight, context_window, note, created_at, updated_at)
-                    VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO habit_edges(source_id, target_id, relation_type, weight, context_window, note, created_at, updated_at, deleted_at)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (src, dst, rt, float(re_edge.get("weight", 1.0)), win, re_edge.get("note", ""), re_edge.get("created_at") or ts_now, r_upd),
+                    (src, dst, rt, float(re_edge.get("weight", 1.0)), win, re_edge.get("note", ""), re_edge.get("created_at") or ts_now, r_upd, r_del),
                 )
                 stats["edges"] += 1
             else:
                 l_upd = existing["updated_at"] or existing["created_at"] or ""
-                if r_upd > l_upd:
+                l_del = existing["deleted_at"] if "deleted_at" in existing.keys() else None
+                if r_upd > l_upd or (r_upd == l_upd and r_del and not l_del):
                     conn.execute(
-                        "UPDATE habit_edges SET weight=?, note=?, updated_at=? WHERE id=?",
-                        (float(re_edge.get("weight", 1.0)), re_edge.get("note", ""), r_upd, existing["id"]),
+                        "UPDATE habit_edges SET weight=?, note=?, updated_at=?, deleted_at=? WHERE id=?",
+                        (float(re_edge.get("weight", 1.0)), re_edge.get("note", ""), r_upd, r_del, existing["id"]),
                     )
                     stats["edges"] += 1
 

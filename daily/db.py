@@ -28,7 +28,7 @@ def _default_db_path() -> Path:
 DEFAULT_DB_PATH = _default_db_path()
 
 VALID_KINDS = {"min", "max", "neutral", "measure"}
-VALID_PERIODS = {"day", "week", "month"}
+VALID_PERIODS = {"day", "24h", "week", "month"}
 VALID_RELATIONS = {"rollup", "hypothesis"}
 VALID_WINDOWS = {"any", "morning", "afternoon", "evening", "night"}
 VALID_SOURCES = {"tap", "retro", "manual"}
@@ -237,6 +237,8 @@ def init_db(db_path: Path = DEFAULT_DB_PATH) -> Path:
         edge_cols = {r[1] for r in conn.execute("PRAGMA table_info(habit_edges)").fetchall()}
         if "updated_at" not in edge_cols:
             conn.execute("ALTER TABLE habit_edges ADD COLUMN updated_at TEXT")
+        if "deleted_at" not in edge_cols:
+            conn.execute("ALTER TABLE habit_edges ADD COLUMN deleted_at TEXT")
         conn.execute("UPDATE habit_edges SET updated_at = created_at WHERE updated_at IS NULL")
 
         # Momentaufnahme (EMA state dimensions + sparse snapshots with true NaNs for TabPFN)
@@ -687,9 +689,9 @@ def merge_habit(
                 )
                 updated_snaps += 1
 
-        # 3. Re-point non-conflicting edges (skip self-loops & already-existing edges on target)
+        # 3. Re-point non-conflicting live edges (skip self-loops & already-live edges on target)
         edges_rows = conn.execute(
-            "SELECT * FROM habit_edges WHERE source_id = ? OR target_id = ?",
+            "SELECT * FROM habit_edges WHERE (source_id = ? OR target_id = ?) AND deleted_at IS NULL",
             (source_id, source_id),
         ).fetchall()
         moved_edges = 0
@@ -700,7 +702,7 @@ def merge_habit(
                 continue
             exists = conn.execute(
                 """
-                SELECT 1 FROM habit_edges
+                SELECT id, deleted_at FROM habit_edges
                 WHERE source_id = ? AND target_id = ? AND relation_type = ? AND context_window = ?
                 """,
                 (ns, nt, e["relation_type"], e["context_window"]),
@@ -708,10 +710,16 @@ def merge_habit(
             if not exists:
                 conn.execute(
                     """
-                    INSERT INTO habit_edges(source_id, target_id, relation_type, weight, context_window, note, created_at, updated_at)
-                    VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO habit_edges(source_id, target_id, relation_type, weight, context_window, note, created_at, updated_at, deleted_at)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, NULL)
                     """,
                     (ns, nt, e["relation_type"], e["weight"], e["context_window"], e["note"], e["created_at"], ts_now),
+                )
+                moved_edges += 1
+            elif exists["deleted_at"] is not None:
+                conn.execute(
+                    "UPDATE habit_edges SET weight = ?, note = ?, updated_at = ?, deleted_at = NULL WHERE id = ?",
+                    (e["weight"], e["note"], ts_now, exists["id"]),
                 )
                 moved_edges += 1
 
@@ -753,14 +761,16 @@ def reorder_habits(
 
 # ---- Signed Edges (Rollup +/- & Hypotheses) ----
 
-def list_edges(db_path: Path = DEFAULT_DB_PATH) -> list[dict[str, Any]]:
+def list_edges(include_deleted: bool = False, db_path: Path = DEFAULT_DB_PATH) -> list[dict[str, Any]]:
+    where_clause = "" if include_deleted else "WHERE e.deleted_at IS NULL"
     with get_conn(db_path) as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT e.*, s.name AS source_name, t.name AS target_name
             FROM habit_edges e
             JOIN habits s ON s.id = e.source_id
             JOIN habits t ON t.id = e.target_id
+            {where_clause}
             ORDER BY e.relation_type ASC, e.id ASC
             """
         ).fetchall()
@@ -784,15 +794,16 @@ def upsert_edge(
         raise ValueError(f"Invalid context_window: {context_window}")
     if relation_type == "rollup" and abs(weight) < 1e-6:
         raise ValueError("Rollup edge weight cannot be 0")
+    ts_now = now_iso()
     with get_conn(db_path) as conn:
         conn.execute(
             """
-            INSERT INTO habit_edges(source_id, target_id, relation_type, weight, context_window, note, created_at)
-            VALUES(?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO habit_edges(source_id, target_id, relation_type, weight, context_window, note, created_at, updated_at, deleted_at)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, NULL)
             ON CONFLICT(source_id, target_id, relation_type, context_window)
-            DO UPDATE SET weight=excluded.weight, note=excluded.note
+            DO UPDATE SET weight=excluded.weight, note=excluded.note, updated_at=excluded.updated_at, deleted_at=NULL
             """,
-            (source_id, target_id, relation_type, float(weight), context_window, note.strip(), now_iso()),
+            (source_id, target_id, relation_type, float(weight), context_window, note.strip(), ts_now, ts_now),
         )
         row = conn.execute(
             """
@@ -825,34 +836,47 @@ def update_edge(
         raise ValueError(f"Invalid context_window: {context_window}")
     if relation_type == "rollup" and abs(weight) < 1e-6:
         raise ValueError("Rollup edge weight cannot be 0")
+    ts_now = now_iso()
+    clean_note = (note or "").strip()
     with get_conn(db_path) as conn:
-        cur_row = conn.execute("SELECT * FROM habit_edges WHERE id = ?", (edge_id,)).fetchone()
+        cur_row = conn.execute("SELECT * FROM habit_edges WHERE id = ? AND deleted_at IS NULL", (edge_id,)).fetchone()
         if not cur_row:
             raise KeyError(f"Edge not found: {edge_id}")
-        conflict = conn.execute(
-            """
-            SELECT id FROM habit_edges
-            WHERE source_id = ? AND target_id = ? AND relation_type = ? AND context_window = ? AND id != ?
-            """,
-            (source_id, target_id, relation_type, context_window, edge_id),
-        ).fetchone()
-        if conflict:
-            conn.execute("DELETE FROM habit_edges WHERE id = ?", (edge_id,))
-            target_edge_id = int(conflict["id"])
+        key_changed = (
+            cur_row["source_id"] != source_id
+            or cur_row["target_id"] != target_id
+            or cur_row["relation_type"] != relation_type
+            or cur_row["context_window"] != context_window
+        )
+        if not key_changed:
             conn.execute(
-                "UPDATE habit_edges SET weight = ?, note = ? WHERE id = ?",
-                (float(weight), (note or "").strip(), target_edge_id),
+                "UPDATE habit_edges SET weight = ?, note = ?, updated_at = ?, deleted_at = NULL WHERE id = ?",
+                (float(weight), clean_note, ts_now, edge_id),
             )
-        else:
             target_edge_id = edge_id
+        else:
+            # Soft-delete the old semantic key so E2EE sync tombstones it across devices instead of resurrecting it
+            conn.execute(
+                "UPDATE habit_edges SET deleted_at = ?, updated_at = ? WHERE id = ?",
+                (ts_now, ts_now, edge_id),
+            )
             conn.execute(
                 """
-                UPDATE habit_edges
-                SET source_id = ?, target_id = ?, relation_type = ?, weight = ?, context_window = ?, note = ?
-                WHERE id = ?
+                INSERT INTO habit_edges(source_id, target_id, relation_type, weight, context_window, note, created_at, updated_at, deleted_at)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                ON CONFLICT(source_id, target_id, relation_type, context_window)
+                DO UPDATE SET weight=excluded.weight, note=excluded.note, updated_at=excluded.updated_at, deleted_at=NULL
                 """,
-                (source_id, target_id, relation_type, float(weight), context_window, (note or "").strip(), edge_id),
+                (source_id, target_id, relation_type, float(weight), context_window, clean_note, ts_now, ts_now),
             )
+            new_row = conn.execute(
+                """
+                SELECT id FROM habit_edges
+                WHERE source_id = ? AND target_id = ? AND relation_type = ? AND context_window = ?
+                """,
+                (source_id, target_id, relation_type, context_window),
+            ).fetchone()
+            target_edge_id = int(new_row["id"])
         row = conn.execute(
             """
             SELECT e.*, s.name AS source_name, t.name AS target_name
@@ -867,8 +891,12 @@ def update_edge(
 
 
 def delete_edge(edge_id: int, db_path: Path = DEFAULT_DB_PATH) -> bool:
+    ts_now = now_iso()
     with get_conn(db_path) as conn:
-        cur = conn.execute("DELETE FROM habit_edges WHERE id = ?", (edge_id,))
+        cur = conn.execute(
+            "UPDATE habit_edges SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+            (ts_now, ts_now, edge_id),
+        )
     return cur.rowcount > 0
 
 

@@ -201,8 +201,10 @@ def compute_day_summary(
     db_path: Path = DEFAULT_DB_PATH,
     override_edges: list[dict[str, Any]] | None = None,
     routing_mode: str = "observed",
+    now_dt: datetime | None = None,
 ) -> dict[str, Any]:
-    target_day = day or today_str()
+    now_ref = (now_dt or datetime.now()).replace(microsecond=0)
+    target_day = day or now_ref.date().isoformat()
     all_habits = list_habits(include_archived=True, db_path=db_path)
     active_habits = [h for h in all_habits if not h.get("archived")]
     habits_by_id = {h["id"]: h for h in all_habits}
@@ -227,7 +229,7 @@ def compute_day_summary(
     active_ids = {h["id"] for h in active_habits}
     all_hist_events = list_events(db_path=db_path)
     target_d_obj = date.fromisoformat(target_day)
-    now_hr = datetime.now().hour
+    now_hr = now_ref.hour
     hist_days_by_h: dict[str, set[str]] = defaultdict(set)
     hist_hours_by_h: dict[str, list[int]] = defaultdict(lambda: [0] * 24)
     hist_total_by_h: dict[str, int] = defaultdict(int)
@@ -253,17 +255,21 @@ def compute_day_summary(
             pass
         hist_total_by_h[eh] += 1
 
-    # Period totals (week / month) for habits with target_period != 'day'
+    # Period totals (24h / week / month) for habits with target_period != 'day'
     period_eff_map: dict[str, float] = {}
     has_non_daily = any((h.get("target_period") or "day") != "day" for h in active_habits)
     if has_non_daily:
         d_obj = target_d_obj
-        # Honest rolling 7-day / 30-day windows ending on target_day (zero Monday reset loopholes!)
+        # Honest rolling 24h / 7-day / 30-day windows (zero midnight or Monday reset loopholes!)
+        is_today = target_day == now_ref.date().isoformat()
+        h24_start = (now_ref - timedelta(hours=24)).isoformat(timespec="seconds") if is_today else None
         week_start = (d_obj - timedelta(days=6)).isoformat()
         week_end = d_obj.isoformat()
         month_start = (d_obj - timedelta(days=29)).isoformat()
         month_end = d_obj.isoformat()
 
+        h24_direct: dict[str, float] = {h["id"]: 0.0 for h in all_habits}
+        h24_counts: dict[str, int] = {h["id"]: 0 for h in all_habits}
         week_direct: dict[str, float] = {h["id"]: 0.0 for h in all_habits}
         week_counts: dict[str, int] = {h["id"]: 0 for h in all_habits}
         month_direct: dict[str, float] = {h["id"]: 0.0 for h in all_habits}
@@ -272,8 +278,13 @@ def compute_day_summary(
             eh = ev["habit_id"]
             if eh not in week_direct:
                 continue
-            ed = ev["occurred_at"][:10]
+            raw_ts = str(ev.get("occurred_at") or "")
+            ed = raw_ts[:10]
+            ts19 = raw_ts[:19] if len(raw_ts) >= 19 else (f"{raw_ts}:00" if len(raw_ts) == 16 else raw_ts)
             amt = float(ev["amount"])
+            if h24_start is not None and ts19 >= h24_start and ed <= target_day:
+                h24_direct[eh] += amt
+                h24_counts[eh] += 1
             if week_start <= ed <= week_end:
                 week_direct[eh] += amt
                 week_counts[eh] += 1
@@ -282,16 +293,21 @@ def compute_day_summary(
                 month_counts[eh] += 1
         for hid in habits_by_id:
             if habits_by_id[hid]["kind"] == "measure":
+                if h24_counts[hid] > 0:
+                    h24_direct[hid] = round(h24_direct[hid] / h24_counts[hid], 2)
                 if week_counts[hid] > 0:
                     week_direct[hid] = round(week_direct[hid] / week_counts[hid], 2)
                 if month_counts[hid] > 0:
                     month_direct[hid] = round(month_direct[hid] / month_counts[hid], 2)
+        h24_routed, _ = compute_signed_rollups(h24_direct, habits_by_id, edges) if h24_start is not None else ({}, {})
         week_routed, _ = compute_signed_rollups(week_direct, habits_by_id, edges)
         month_routed, _ = compute_signed_rollups(month_direct, habits_by_id, edges)
         for h in active_habits:
             hid = h["id"]
             per = h.get("target_period") or "day"
-            if per == "week":
+            if per == "24h" and h24_start is not None:
+                period_eff_map[hid] = round(h24_direct[hid] + h24_routed.get(hid, 0.0), 2)
+            elif per == "week":
                 period_eff_map[hid] = round(week_direct[hid] + week_routed.get(hid, 0.0), 2)
             elif per == "month":
                 period_eff_map[hid] = round(month_direct[hid] + month_routed.get(hid, 0.0), 2)

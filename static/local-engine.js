@@ -144,6 +144,16 @@
             migrated = true;
           }
         }
+        for (const ed of parsed.edges || []) {
+          if (!ed.updated_at) {
+            ed.updated_at = ed.created_at || nowIso();
+            migrated = true;
+          }
+          if (ed.deleted_at === undefined) {
+            ed.deleted_at = null;
+            migrated = true;
+          }
+        }
         if (parsed.settings.mood_groups_seeded !== "1") {
           const tsMg = nowIso();
           if (!(parsed.state_dimensions || []).some((d) => d.id === "kraempfe")) {
@@ -267,7 +277,7 @@
   function enrichEdges(db) {
     const byId = Object.fromEntries(db.habits.map((h) => [h.id, h]));
     return db.edges
-      .filter((e) => byId[e.source_id] && byId[e.target_id])
+      .filter((e) => !e.deleted_at && byId[e.source_id] && byId[e.target_id])
       .map((e) => ({
         ...e,
         source_name: byId[e.source_id].name,
@@ -331,40 +341,51 @@
 
     const { routed, contributors } = computeRollups(direct, byId, edges);
 
-    // Period rollups (rolling 7-day / 30-day windows) for habits with target_period !== 'day'
+    // Period rollups (rolling 24h / 7-day / 30-day windows) for habits with target_period !== 'day'
     const periodEffMap = {};
     if (activeHabits.some((h) => (h.target_period || "day") !== "day")) {
       const [yy, mm, dd] = day.split("-").map(Number);
       const p2 = (n) => String(n).padStart(2, "0");
       const toIso = (dt) => `${dt.getFullYear()}-${p2(dt.getMonth() + 1)}-${p2(dt.getDate())}`;
+      const toIsoSec = (dt) => `${toIso(dt)}T${p2(dt.getHours())}:${p2(dt.getMinutes())}:${p2(dt.getSeconds())}`;
+      const isToday = day === todayStr();
+      const h24Start = isToday ? toIsoSec(new Date(Date.now() - 24 * 3600000)) : null;
       const wStart = toIso(new Date(yy, mm - 1, dd - 6));
       const wEnd = day;
       const mStart = toIso(new Date(yy, mm - 1, dd - 29));
       const mEnd = day;
 
+      const h24Dir = {};
+      const h24Cnt = {};
       const wDir = {};
       const wCnt = {};
       const mDir = {};
       const mCnt = {};
-      allHabits.forEach((h) => { wDir[h.id] = 0; wCnt[h.id] = 0; mDir[h.id] = 0; mCnt[h.id] = 0; });
+      allHabits.forEach((h) => { h24Dir[h.id] = 0; h24Cnt[h.id] = 0; wDir[h.id] = 0; wCnt[h.id] = 0; mDir[h.id] = 0; mCnt[h.id] = 0; });
       for (const ev of liveEvents) {
         if (wDir[ev.habit_id] == null) continue;
-        const ed = ev.occurred_at.slice(0, 10);
+        const rawTs = String(ev.occurred_at || "");
+        const ed = rawTs.slice(0, 10);
+        const ts19 = rawTs.length >= 19 ? rawTs.slice(0, 19) : rawTs.length === 16 ? `${rawTs}:00` : rawTs;
         const amt = Number(ev.amount);
+        if (h24Start && ts19 >= h24Start && ed <= day) { h24Dir[ev.habit_id] += amt; h24Cnt[ev.habit_id] += 1; }
         if (ed >= wStart && ed <= wEnd) { wDir[ev.habit_id] += amt; wCnt[ev.habit_id] += 1; }
         if (ed >= mStart && ed <= mEnd) { mDir[ev.habit_id] += amt; mCnt[ev.habit_id] += 1; }
       }
       for (const h of allHabits) {
         if (h.kind === "measure") {
+          if (h24Cnt[h.id] > 0) h24Dir[h.id] = Math.round((h24Dir[h.id] / h24Cnt[h.id]) * 100) / 100;
           if (wCnt[h.id] > 0) wDir[h.id] = Math.round((wDir[h.id] / wCnt[h.id]) * 100) / 100;
           if (mCnt[h.id] > 0) mDir[h.id] = Math.round((mDir[h.id] / mCnt[h.id]) * 100) / 100;
         }
       }
+      const h24Routed = h24Start ? computeRollups(h24Dir, byId, edges).routed : {};
       const wRouted = computeRollups(wDir, byId, edges).routed;
       const mRouted = computeRollups(mDir, byId, edges).routed;
       for (const h of activeHabits) {
         const per = h.target_period || "day";
-        if (per === "week") periodEffMap[h.id] = Math.round((wDir[h.id] + (wRouted[h.id] || 0)) * 100) / 100;
+        if (per === "24h" && h24Start) periodEffMap[h.id] = Math.round((h24Dir[h.id] + (h24Routed[h.id] || 0)) * 100) / 100;
+        else if (per === "week") periodEffMap[h.id] = Math.round((wDir[h.id] + (wRouted[h.id] || 0)) * 100) / 100;
         else if (per === "month") periodEffMap[h.id] = Math.round((mDir[h.id] + (mRouted[h.id] || 0)) * 100) / 100;
       }
     }
@@ -1486,7 +1507,7 @@
       let hid = slugify(name);
       let sfx = 2;
       while (db.habits.some((h) => h.id === hid)) hid = `${slugify(name)}-${sfx++}`;
-      const period = ["day", "week", "month"].includes(body.target_period) ? body.target_period : "day";
+      const period = ["day", "24h", "week", "month"].includes(body.target_period) ? body.target_period : "day";
       const kind = body.kind || "neutral";
       const rawUnit = body.unit == null ? "" : String(body.unit).trim();
       const h = {
@@ -1551,12 +1572,28 @@
           sn.causes = Array.from(new Set(sn.causes.map((c) => (c === srcId ? dstId : c))));
         }
       }
-      for (const e of db.edges) {
+      const tsMerge = nowIso();
+      for (const e of [...db.edges]) {
+        if (e.deleted_at) continue;
+        if (e.source_id !== srcId && e.target_id !== srcId) continue;
         const ns = e.source_id === srcId ? dstId : e.source_id;
         const nt = e.target_id === srcId ? dstId : e.target_id;
-        if (ns !== nt && !db.edges.some((x) => x.source_id === ns && x.target_id === nt && x.relation_type === e.relation_type && x.context_window === e.context_window)) {
-          e.source_id = ns;
-          e.target_id = nt;
+        if (ns === nt) continue;
+        const existing = db.edges.find((x) => x.source_id === ns && x.target_id === nt && x.relation_type === e.relation_type && x.context_window === e.context_window);
+        if (!existing) {
+          db.edges.push({
+            ...e,
+            id: db.next_id++,
+            source_id: ns,
+            target_id: nt,
+            updated_at: tsMerge,
+            deleted_at: null,
+          });
+        } else if (existing.deleted_at) {
+          existing.weight = e.weight;
+          existing.note = e.note || "";
+          existing.updated_at = tsMerge;
+          existing.deleted_at = null;
         }
       }
       db.edges = db.edges.filter((e) => e.source_id !== srcId && e.target_id !== srcId && e.source_id !== e.target_id);
@@ -1729,9 +1766,12 @@
       if (!h) throw new Error("Habit nicht gefunden");
       if (body.clear_target) h.target = null;
       if (body.clear_block_minutes) h.block_minutes = null;
-      ["name", "kind", "target", "target_period", "unit", "color", "nudge_lead_min", "nudge_alternatives", "reminder_time", "reminder_days", "active_since", "sort_order"].forEach((k) => {
+      ["name", "kind", "target", "unit", "color", "nudge_lead_min", "nudge_alternatives", "reminder_time", "reminder_days", "active_since", "sort_order"].forEach((k) => {
         if (body[k] !== undefined) h[k] = body[k];
       });
+      if (body.target_period !== undefined) {
+        h.target_period = ["day", "24h", "week", "month"].includes(body.target_period) ? body.target_period : "day";
+      }
       if (body.block_minutes !== undefined) {
         h.block_minutes = body.block_minutes != null && Number(body.block_minutes) > 0 ? Math.max(1, Math.min(720, Math.round(Number(body.block_minutes)))) : null;
       }
@@ -1756,16 +1796,18 @@
       return { deleted: true, id: hid };
     }
 
-    // Edges
+    // Edges (soft-delete tombstones so E2EE CRDT sync never resurrects deleted or retargeted routes!)
     if (path === "/api/edges" && method === "POST") {
       if (body.source_id === body.target_id) throw new Error("Ein Habit kann nicht auf sich selbst routen");
       const rt = body.relation_type || "rollup";
       const win = body.context_window || "any";
+      const ts = nowIso();
       const existing = db.edges.find((e) => e.source_id === body.source_id && e.target_id === body.target_id && e.relation_type === rt && e.context_window === win);
       if (existing) {
         existing.weight = Number(body.weight);
         existing.note = (body.note || "").trim();
-        existing.updated_at = nowIso();
+        existing.updated_at = ts;
+        existing.deleted_at = null;
         saveDB(db);
         return existing;
       }
@@ -1777,8 +1819,9 @@
         weight: Number(body.weight),
         context_window: win,
         note: (body.note || "").trim(),
-        created_at: nowIso(),
-        updated_at: nowIso(),
+        created_at: ts,
+        updated_at: ts,
+        deleted_at: null,
       };
       db.edges.push(edge);
       saveDB(db);
@@ -1788,33 +1831,62 @@
     if (mEdge && method === "PATCH") {
       const eid = Number(mEdge[1]);
       if (body.source_id === body.target_id) throw new Error("Ein Habit kann nicht auf sich selbst routen");
-      const cur = db.edges.find((e) => e.id === eid);
+      const cur = db.edges.find((e) => e.id === eid && !e.deleted_at);
       if (!cur) throw new Error("Verbindung nicht gefunden");
       const rt = body.relation_type || cur.relation_type || "rollup";
       const win = body.context_window || cur.context_window || "any";
-      const conflict = db.edges.find((e) => e.id !== eid && e.source_id === body.source_id && e.target_id === body.target_id && e.relation_type === rt && e.context_window === win);
-      if (conflict) {
-        db.edges = db.edges.filter((e) => e.id !== eid);
-        conflict.weight = Number(body.weight);
-        conflict.note = (body.note || "").trim();
-        conflict.updated_at = nowIso();
+      const ts = nowIso();
+      const cleanNote = (body.note || "").trim();
+      const keyChanged =
+        cur.source_id !== body.source_id ||
+        cur.target_id !== body.target_id ||
+        (cur.relation_type || "rollup") !== rt ||
+        (cur.context_window || "any") !== win;
+      if (!keyChanged) {
+        cur.weight = Number(body.weight);
+        cur.note = cleanNote;
+        cur.updated_at = ts;
+        cur.deleted_at = null;
         saveDB(db);
-        return conflict;
+        return cur;
       }
-      cur.source_id = body.source_id;
-      cur.target_id = body.target_id;
-      cur.relation_type = rt;
-      cur.weight = Number(body.weight);
-      cur.context_window = win;
-      cur.note = (body.note || "").trim();
-      cur.updated_at = nowIso();
+      // Retargeted edge: tombstone the old semantic key so E2EE sync deletes it across all devices
+      cur.deleted_at = ts;
+      cur.updated_at = ts;
+      const existing = db.edges.find((e) => e.id !== eid && e.source_id === body.source_id && e.target_id === body.target_id && (e.relation_type || "rollup") === rt && (e.context_window || "any") === win);
+      if (existing) {
+        existing.weight = Number(body.weight);
+        existing.note = cleanNote;
+        existing.updated_at = ts;
+        existing.deleted_at = null;
+        saveDB(db);
+        return existing;
+      }
+      const nextEdge = {
+        id: db.next_id++,
+        source_id: body.source_id,
+        target_id: body.target_id,
+        relation_type: rt,
+        weight: Number(body.weight),
+        context_window: win,
+        note: cleanNote,
+        created_at: ts,
+        updated_at: ts,
+        deleted_at: null,
+      };
+      db.edges.push(nextEdge);
       saveDB(db);
-      return cur;
+      return nextEdge;
     }
     if (mEdge && method === "DELETE") {
       const eid = Number(mEdge[1]);
-      db.edges = db.edges.filter((e) => e.id !== eid);
-      saveDB(db);
+      const cur = db.edges.find((e) => e.id === eid && !e.deleted_at);
+      if (cur) {
+        const ts = nowIso();
+        cur.deleted_at = ts;
+        cur.updated_at = ts;
+        saveDB(db);
+      }
       return { deleted: true, id: eid };
     }
 
