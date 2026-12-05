@@ -144,6 +144,22 @@
             migrated = true;
           }
         }
+        for (const h of parsed.habits || []) {
+          if (!h.targets || typeof h.targets !== "object" || h.targets_json === undefined) {
+            const norm = normalizeHabitTargets({
+              targets: h.targets,
+              targets_json: h.targets_json,
+              target: h.target,
+              target_period: h.target_period,
+              kind: h.kind,
+            });
+            h.targets = norm.targets;
+            h.targets_json = norm.targets_json;
+            h.target = norm.target;
+            h.target_period = norm.target_period;
+            migrated = true;
+          }
+        }
         for (const ed of parsed.edges || []) {
           if (!ed.updated_at) {
             ed.updated_at = ed.created_at || nowIso();
@@ -208,13 +224,154 @@
     localStorage.setItem(DB_KEY, JSON.stringify(db));
   }
 
-  function evalStatus(h, eff) {
-    if (h.target == null || h.kind === "neutral" || h.kind === "measure") return "neutral";
-    const t = Number(h.target);
-    if (h.kind === "min") return eff >= t ? "met" : eff > 0 ? "in_progress" : "pending";
+  const PERIOD_ORDER = ["day", "24h", "week", "month"];
+
+  function parseTargetsMap(raw) {
+    if (raw == null) return {};
+    let obj = raw;
+    if (typeof raw === "string") {
+      const s = raw.trim();
+      if (!s) return {};
+      try { obj = JSON.parse(s); } catch { return {}; }
+    }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+    const clean = {};
+    for (const per of PERIOD_ORDER) {
+      if (obj[per] == null || obj[per] === "") continue;
+      const num = Number(obj[per]);
+      if (!Number.isFinite(num) || num < 0) continue;
+      clean[per] = Math.round(num * 10000) / 10000;
+    }
+    return clean;
+  }
+
+  function normalizeHabitTargets({ targets, targets_json, target, target_period = "day", kind = "neutral" } = {}) {
+    const cleanPeriod = PERIOD_ORDER.includes(target_period) ? target_period : "day";
+    if (kind === "measure") {
+      return { targets: {}, target: null, target_period: "day", targets_json: "{}" };
+    }
+    let cleanMap = {};
+    if (targets !== undefined && targets !== null) {
+      cleanMap = parseTargetsMap(targets);
+    } else if (typeof targets_json === "string" && targets_json.trim() && targets_json.trim() !== "{}") {
+      cleanMap = parseTargetsMap(targets_json);
+    }
+    if ((targets === undefined || targets === null) && !Object.keys(cleanMap).length && target != null && target !== "") {
+      const num = Number(target);
+      if (Number.isFinite(num) && num >= 0) {
+        cleanMap[cleanPeriod] = Math.round(num * 10000) / 10000;
+      }
+    }
+    const orderedKeys = PERIOD_ORDER.filter((p) => cleanMap[p] !== undefined);
+    const primaryPeriod = orderedKeys.length ? orderedKeys[0] : cleanPeriod;
+    const primaryTarget = orderedKeys.length ? cleanMap[primaryPeriod] : null;
+    return {
+      targets: cleanMap,
+      target: primaryTarget,
+      target_period: primaryPeriod,
+      targets_json: JSON.stringify(cleanMap),
+    };
+  }
+
+  function evalSingleStatus(kind, target, eff) {
+    if (target == null || kind === "neutral" || kind === "measure") return "neutral";
+    const t = Number(target);
+    if (kind === "min") return eff >= t ? "met" : eff > 0 ? "in_progress" : "pending";
     if (eff > t) return "exceeded";
     if (t > 0 && eff >= t * 0.8) return "warning";
     return "within_limit";
+  }
+
+  function evalStatus(h, eff) {
+    return evalSingleStatus(h.kind, h.target, eff);
+  }
+
+  function evalMultiGoal(h, effByPeriod) {
+    const kind = h.kind || "neutral";
+    const targets = {};
+    if (kind !== "measure") {
+      const rawMap = h.targets && typeof h.targets === "object" ? h.targets : parseTargetsMap(h.targets_json);
+      if (Object.keys(rawMap).length) {
+        for (const p of PERIOD_ORDER) {
+          if (rawMap[p] != null) targets[p] = Number(rawMap[p]);
+        }
+      } else if (h.target != null) {
+        const perFb = PERIOD_ORDER.includes(h.target_period) ? h.target_period : "day";
+        targets[perFb] = Number(h.target);
+      }
+    }
+    const fallbackPer = PERIOD_ORDER.includes(h.target_period) ? h.target_period : "day";
+    const fallbackEff = Math.round(Number(effByPeriod[fallbackPer] ?? effByPeriod.day ?? 0) * 100) / 100;
+    const orderedKeys = PERIOD_ORDER.filter((p) => targets[p] !== undefined);
+
+    if (!orderedKeys.length || kind === "neutral" || kind === "measure") {
+      return {
+        targets,
+        period_effectives: {},
+        window_statuses: {},
+        active_target_period: fallbackPer,
+        active_target: null,
+        period_effective: fallbackEff,
+        status: "neutral",
+      };
+    }
+
+    const period_effectives = {};
+    const window_statuses = {};
+    for (const p of orderedKeys) {
+      const eVal = Math.round(Number(effByPeriod[p] ?? effByPeriod.day ?? 0) * 100) / 100;
+      period_effectives[p] = eVal;
+      window_statuses[p] = evalSingleStatus(kind, targets[p], eVal);
+    }
+
+    let bestP = orderedKeys[0];
+    let overallStatus = window_statuses[bestP];
+
+    if (kind === "max") {
+      const sevRank = { exceeded: 3, warning: 2, within_limit: 1 };
+      const scoreOf = (p) => {
+        const st = window_statuses[p];
+        const t = targets[p];
+        const e = period_effectives[p];
+        const ratio = t > 0 ? Math.max(0, e) / t : e > 0 ? Infinity : 0;
+        return [sevRank[st] || 0, ratio, -PERIOD_ORDER.indexOf(p)];
+      };
+      bestP = orderedKeys[0];
+      let bestScore = scoreOf(bestP);
+      for (let i = 1; i < orderedKeys.length; i++) {
+        const cand = orderedKeys[i];
+        const sc = scoreOf(cand);
+        if (
+          sc[0] > bestScore[0] ||
+          (sc[0] === bestScore[0] && sc[1] > bestScore[1]) ||
+          (sc[0] === bestScore[0] && sc[1] === bestScore[1] && sc[2] > bestScore[2])
+        ) {
+          bestP = cand;
+          bestScore = sc;
+        }
+      }
+      overallStatus = window_statuses[bestP];
+    } else {
+      // kind === "min"
+      const unmet = orderedKeys.filter((p) => window_statuses[p] !== "met");
+      if (!unmet.length) {
+        overallStatus = "met";
+        bestP = orderedKeys[0];
+      } else {
+        overallStatus = orderedKeys.some((p) => period_effectives[p] > 0) ? "in_progress" : "pending";
+        bestP = unmet[0];
+      }
+    }
+
+    return {
+      targets,
+      period_effectives,
+      window_statuses,
+      active_target_period: bestP,
+      active_target: targets[bestP],
+      period_effective: period_effectives[bestP],
+      status: overallStatus,
+    };
   }
 
   function computeRollups(direct, habitsById, edges, maxDepth = 8) {
@@ -341,9 +498,16 @@
 
     const { routed, contributors } = computeRollups(direct, byId, edges);
 
-    // Period rollups (rolling 24h / 7-day / 30-day windows) for habits with target_period !== 'day'
-    const periodEffMap = {};
-    if (activeHabits.some((h) => (h.target_period || "day") !== "day")) {
+    // Period rollups (rolling 24h / 7-day / 30-day windows) for habits with any non-daily target window
+    const h24EffMap = {};
+    const weekEffMap = {};
+    const monthEffMap = {};
+    const hasNonDaily = activeHabits.some(
+      (h) =>
+        (h.target_period || "day") !== "day" ||
+        Object.keys(h.targets || {}).some((k) => k !== "day")
+    );
+    if (hasNonDaily) {
       const [yy, mm, dd] = day.split("-").map(Number);
       const p2 = (n) => String(n).padStart(2, "0");
       const toIso = (dt) => `${dt.getFullYear()}-${p2(dt.getMonth() + 1)}-${p2(dt.getDate())}`;
@@ -383,10 +547,9 @@
       const wRouted = computeRollups(wDir, byId, edges).routed;
       const mRouted = computeRollups(mDir, byId, edges).routed;
       for (const h of activeHabits) {
-        const per = h.target_period || "day";
-        if (per === "24h" && h24Start) periodEffMap[h.id] = Math.round((h24Dir[h.id] + (h24Routed[h.id] || 0)) * 100) / 100;
-        else if (per === "week") periodEffMap[h.id] = Math.round((wDir[h.id] + (wRouted[h.id] || 0)) * 100) / 100;
-        else if (per === "month") periodEffMap[h.id] = Math.round((mDir[h.id] + (mRouted[h.id] || 0)) * 100) / 100;
+        if (h24Start) h24EffMap[h.id] = Math.round((h24Dir[h.id] + (h24Routed[h.id] || 0)) * 100) / 100;
+        weekEffMap[h.id] = Math.round((wDir[h.id] + (wRouted[h.id] || 0)) * 100) / 100;
+        monthEffMap[h.id] = Math.round((mDir[h.id] + (mRouted[h.id] || 0)) * 100) / 100;
       }
     }
 
@@ -432,7 +595,14 @@
       const rVal = Math.round((routed[h.id] || 0) * 100) / 100;
       const eff = Math.round((dVal + rVal) * 100) / 100;
       const per = h.target_period || "day";
-      const pEff = periodEffMap[h.id] != null ? periodEffMap[h.id] : eff;
+      const effByPeriod = {
+        day: eff,
+        "24h": h24EffMap[h.id] != null ? h24EffMap[h.id] : eff,
+        week: weekEffMap[h.id] != null ? weekEffMap[h.id] : eff,
+        month: monthEffMap[h.id] != null ? monthEffMap[h.id] : eff,
+      };
+      const goalEval = evalMultiGoal(h, effByPeriod);
+      const pEff = goalEval.period_effective;
 
       const sortedDays = Array.from(histDaysByH[h.id] || []).sort();
       let daysSinceLast = null;
@@ -470,6 +640,11 @@
       return {
         ...h,
         target_period: per,
+        targets: goalEval.targets,
+        active_target_period: goalEval.active_target_period,
+        active_target: goalEval.active_target,
+        period_effectives: goalEval.period_effectives,
+        window_statuses: goalEval.window_statuses,
         direct: dVal,
         routed: rVal,
         effective: eff,
@@ -482,7 +657,7 @@
         hour_fit: hourFit,
         last_used_at: lastUsed[h.id] || null,
         last_value: lastValByH[h.id] !== undefined ? lastValByH[h.id] : null,
-        status: evalStatus(h, pEff),
+        status: goalEval.status,
         contributors: contributors[h.id] || [],
         routes_to: outMap[h.id] || [],
       };
@@ -1507,15 +1682,23 @@
       let hid = slugify(name);
       let sfx = 2;
       while (db.habits.some((h) => h.id === hid)) hid = `${slugify(name)}-${sfx++}`;
-      const period = ["day", "24h", "week", "month"].includes(body.target_period) ? body.target_period : "day";
       const kind = body.kind || "neutral";
+      const normTargets = normalizeHabitTargets({
+        targets: body.targets !== undefined ? body.targets : undefined,
+        targets_json: body.targets_json,
+        target: body.target,
+        target_period: body.target_period || "day",
+        kind,
+      });
       const rawUnit = body.unit == null ? "" : String(body.unit).trim();
       const h = {
         id: hid,
         name,
         kind,
-        target: body.target != null ? Number(body.target) : null,
-        target_period: period,
+        target: normTargets.target,
+        target_period: normTargets.target_period,
+        targets: normTargets.targets,
+        targets_json: normTargets.targets_json,
         unit: kind === "measure" ? rawUnit : (rawUnit || "x"),
         color: body.color || "#2563eb",
         nudge_enabled: body.nudge_enabled ? 1 : 0,
@@ -1764,13 +1947,41 @@
       const hid = decodeURIComponent(mHab[1]);
       const h = db.habits.find((x) => x.id === hid);
       if (!h) throw new Error("Habit nicht gefunden");
-      if (body.clear_target) h.target = null;
       if (body.clear_block_minutes) h.block_minutes = null;
-      ["name", "kind", "target", "unit", "color", "nudge_lead_min", "nudge_alternatives", "reminder_time", "reminder_days", "active_since", "sort_order"].forEach((k) => {
+      ["name", "kind", "unit", "color", "nudge_lead_min", "nudge_alternatives", "reminder_time", "reminder_days", "active_since", "sort_order"].forEach((k) => {
         if (body[k] !== undefined) h[k] = body[k];
       });
-      if (body.target_period !== undefined) {
-        h.target_period = ["day", "24h", "week", "month"].includes(body.target_period) ? body.target_period : "day";
+      const hasTargetMutation =
+        body.clear_target ||
+        body.targets !== undefined ||
+        body.targets_json !== undefined ||
+        body.target !== undefined ||
+        body.target_period !== undefined ||
+        h.kind === "measure";
+      if (hasTargetMutation) {
+        let nextTargetsArg;
+        if (body.clear_target || h.kind === "measure") {
+          nextTargetsArg = {};
+        } else if (body.targets !== undefined) {
+          nextTargetsArg = body.targets || {};
+        } else if (body.targets_json !== undefined) {
+          nextTargetsArg = parseTargetsMap(body.targets_json);
+        } else if (body.target !== undefined) {
+          const per = PERIOD_ORDER.includes(body.target_period) ? body.target_period : (h.target_period || "day");
+          nextTargetsArg = body.target != null ? { [per]: body.target } : {};
+        } else if (body.target_period !== undefined) {
+          const per = PERIOD_ORDER.includes(body.target_period) ? body.target_period : "day";
+          nextTargetsArg = h.target != null ? { [per]: h.target } : {};
+        }
+        const normT = normalizeHabitTargets({
+          targets: nextTargetsArg,
+          target_period: body.target_period || h.target_period || "day",
+          kind: h.kind,
+        });
+        h.targets = normT.targets;
+        h.targets_json = normT.targets_json;
+        h.target = normT.target;
+        h.target_period = normT.target_period;
       }
       if (body.block_minutes !== undefined) {
         h.block_minutes = body.block_minutes != null && Number(body.block_minutes) > 0 ? Math.max(1, Math.min(720, Math.round(Number(body.block_minutes)))) : null;

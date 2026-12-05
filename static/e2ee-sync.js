@@ -153,6 +153,41 @@
     };
 
     // 1. Habits (LWW on updated_at by id)
+    const normalizeMergedHabitTargets = (h) => {
+      const order = ["day", "24h", "week", "month"];
+      let rawMap = h.targets && typeof h.targets === "object" ? h.targets : null;
+      if (!rawMap && typeof h.targets_json === "string" && h.targets_json.trim()) {
+        try {
+          const parsed = JSON.parse(h.targets_json);
+          if (parsed && typeof parsed === "object") rawMap = parsed;
+        } catch {}
+      }
+      const clean = {};
+      if (rawMap && h.kind !== "measure") {
+        for (const p of order) {
+          if (rawMap[p] != null && rawMap[p] !== "") {
+            const num = Number(rawMap[p]);
+            if (Number.isFinite(num) && num >= 0) clean[p] = Math.round(num * 10000) / 10000;
+          }
+        }
+      }
+      const per = order.includes(h.target_period) ? h.target_period : "day";
+      if (!Object.keys(clean).length && h.target != null && h.kind !== "measure") {
+        const num = Number(h.target);
+        if (Number.isFinite(num) && num >= 0) clean[per] = Math.round(num * 10000) / 10000;
+      }
+      const keys = order.filter((p) => clean[p] !== undefined);
+      h.targets = clean;
+      h.targets_json = JSON.stringify(clean);
+      if (keys.length) {
+        h.target_period = keys[0];
+        h.target = clean[keys[0]];
+      } else {
+        h.target_period = per;
+        h.target = null;
+      }
+      return h;
+    };
     const habById = Object.fromEntries(out.habits.map((h) => [h.id, h]));
     for (const rh of remote.habits || []) {
       if (!rh.id || !rh.name) continue;
@@ -160,13 +195,20 @@
       const lh = habById[rh.id];
       if (!lh) {
         if (!out.habits.some((x) => x.name.toLowerCase() === rh.name.toLowerCase())) {
-          const copy = { ...rh };
+          const copy = normalizeMergedHabitTargets({ ...rh });
           out.habits.push(copy);
           habById[copy.id] = copy;
         }
       } else {
         const lUpd = lh.updated_at || lh.created_at || "";
-        if (rUpd > lUpd) Object.assign(lh, rh);
+        if (rUpd > lUpd) {
+          const merged = { ...lh, ...rh };
+          if (rh.targets === undefined && rh.targets_json === undefined) {
+            delete merged.targets;
+            delete merged.targets_json;
+          }
+          Object.assign(lh, normalizeMergedHabitTargets(merged));
+        }
       }
     }
 

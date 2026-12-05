@@ -94,9 +94,44 @@ function computeMoodComposite(ratings, dimsById) {
 }
 const windowLabel = (w) => t(`win_short_${w || "any"}`);
 const weekdayShort = (idx) => t(`wd_${idx}`);
+const PERIOD_ORDER = ["day", "24h", "week", "month"];
 const periodShort = (p) =>
   p === "24h" ? t("per_badge_24h") : p === "week" ? t("per_badge_week") : p === "month" ? t("per_badge_month") : "";
+const periodCompact = (p) =>
+  p === "24h"
+    ? "/24h"
+    : p === "week"
+    ? t("per_week_short").replace(/\s+/g, "")
+    : p === "month"
+    ? t("per_month_short").replace(/\s+/g, "")
+    : t("per_compact_day");
+const periodTinyLabel = (p) => t(`per_lbl_${p || "day"}`);
 const periodSub = (p) => t(`per_sub_${p || "day"}`);
+
+function habitTargetsMap(h) {
+  if (!h || h.kind === "measure") return {};
+  const out = {};
+  const raw = h.targets && typeof h.targets === "object" ? h.targets : null;
+  if (raw) {
+    for (const p of PERIOD_ORDER) {
+      if (raw[p] != null && raw[p] !== "") {
+        const num = Number(raw[p]);
+        if (Number.isFinite(num) && num >= 0) out[p] = num;
+      }
+    }
+  }
+  if (!Object.keys(out).length && h.target != null && h.target !== "") {
+    const per = PERIOD_ORDER.includes(h.target_period) ? h.target_period : "day";
+    const num = Number(h.target);
+    if (Number.isFinite(num) && num >= 0) out[per] = num;
+  }
+  return out;
+}
+
+function habitTargetKeys(h) {
+  const m = habitTargetsMap(h);
+  return PERIOD_ORDER.filter((p) => m[p] !== undefined);
+}
 
 const state = {
   tab: "today",
@@ -500,16 +535,32 @@ async function loadToday() {
 }
 
 function kindBadgeText(h) {
+  const tMap = habitTargetsMap(h);
+  const tKeys = PERIOD_ORDER.filter((p) => tMap[p] !== undefined);
   const per = periodShort(h.target_period || "day");
   if (h.kind === "measure") {
     return h.unit ? `Ø · ${h.unit}` : t("kind_measure");
   }
   if (h.kind === "min") {
-    if (h.target != null) return `↑ ≥ ${fmtNum(h.target)} ${h.unit}${per}`;
+    if (tKeys.length > 1) {
+      const unitSfx = h.unit && h.unit !== "x" ? ` ${h.unit}` : "";
+      return `↑ ≥ ${tKeys.map((p) => `${fmtNum(tMap[p])}${periodCompact(p)}`).join(" · ")}${unitSfx}`;
+    }
+    if (tKeys.length === 1) {
+      const k = tKeys[0];
+      return `↑ ≥ ${fmtNum(tMap[k])} ${h.unit}${periodShort(k)}`;
+    }
     return h.unit && h.unit !== "x" ? `${t("badge_min_open")} · ${h.unit}${per}` : `${t("badge_min_open")}${per}`;
   }
   if (h.kind === "max") {
-    if (h.target != null) return `↓ ≤ ${fmtNum(h.target)} ${h.unit}${per}`;
+    if (tKeys.length > 1) {
+      const unitSfx = h.unit && h.unit !== "x" ? ` ${h.unit}` : "";
+      return `↓ ≤ ${tKeys.map((p) => `${fmtNum(tMap[p])}${periodCompact(p)}`).join(" · ")}${unitSfx}`;
+    }
+    if (tKeys.length === 1) {
+      const k = tKeys[0];
+      return `↓ ≤ ${fmtNum(tMap[k])} ${h.unit}${periodShort(k)}`;
+    }
     return h.unit && h.unit !== "x" ? `${t("badge_max_open")} · ${h.unit}${per}` : `${t("badge_max_open")}${per}`;
   }
   return h.unit && h.unit !== "x" ? h.unit : t("kind_neutral");
@@ -517,15 +568,17 @@ function kindBadgeText(h) {
 
 function kindBadgeClass(h) {
   if (h.kind === "measure") return "kind-measure";
-  if (h.target != null && h.kind !== "neutral") return h.status || "neutral";
+  const hasGoal = h.active_target != null || h.target != null || habitTargetKeys(h).length > 0;
+  if (hasGoal && h.kind !== "neutral") return h.status || "neutral";
   if (h.kind === "min") return "kind-min";
   if (h.kind === "max") return "kind-max";
   return "neutral";
 }
 
 function barPercentAndColor(h) {
-  if (h.target == null || h.kind === "neutral" || h.kind === "measure") return null;
-  const t = Number(h.target);
+  const activeTarget = h.active_target != null ? h.active_target : h.target;
+  if (activeTarget == null || h.kind === "neutral" || h.kind === "measure") return null;
+  const t = Number(activeTarget);
   const eff = Math.max(0, Number(h.period_effective ?? h.effective));
   if (h.kind === "min") {
     const pct = t > 0 ? Math.min(100, (eff / t) * 100) : 100;
@@ -698,10 +751,30 @@ function renderHabitCardHtml(h, opts = {}) {
     .join("");
   const isMeasure = h.kind === "measure";
   const hasTodayMeasure = isMeasure && (h.event_count || 0) > 0;
-  const per = h.target_period || "day";
-  const heroVal = per !== "day" && h.period_effective != null ? h.period_effective : h.effective;
+  const tMap = habitTargetsMap(h);
+  const tKeys = PERIOD_ORDER.filter((p) => tMap[p] !== undefined);
+  const isMultiTarget = tKeys.length > 1 && (h.kind === "min" || h.kind === "max");
+  const activePer = h.active_target_period || h.target_period || "day";
+  const activeTarget = h.active_target != null ? h.active_target : h.target;
+  const heroVal = (isMultiTarget || activePer !== "day") && h.period_effective != null ? h.period_effective : h.effective;
   const heroDisplay = isMeasure ? (hasTodayMeasure ? fmtNum(h.effective) : "—") : fmtNum(heroVal);
   const measureUnitSuffix = h.unit ? ` ${h.unit}` : "";
+  const buildMultiSubLine = () => {
+    const pEffs = h.period_effectives || {};
+    const wStats = h.window_statuses || {};
+    const parts = tKeys
+      .filter((p) => p !== activePer)
+      .map((p) => {
+        const val = pEffs[p] != null ? pEffs[p] : p === "day" ? h.effective : 0;
+        const st = wStats[p];
+        const mark = st === "met" ? " ✓" : st === "exceeded" || st === "warning" ? " !" : "";
+        return `${periodTinyLabel(p)}: ${fmtNum(val)}/${fmtNum(tMap[p])}${mark}`;
+      });
+    if (parts.length === 1 && !tKeys.includes("day") && activePer !== "day") {
+      parts.push(t("card_multi_today", { today: fmtNum(h.effective) }));
+    }
+    return parts.join(" · ");
+  };
   const subLine = isMeasure
     ? hasTodayMeasure
       ? h.event_count > 1
@@ -710,8 +783,10 @@ function renderHabitCardHtml(h, opts = {}) {
       : h.last_value != null
       ? t("card_measure_last", { v: `${fmtNum(h.last_value)}${measureUnitSuffix}` })
       : t("card_measure_empty")
-    : per !== "day"
-    ? t("card_period_sub", { per: periodSub(per), today: fmtNum(h.effective) })
+    : isMultiTarget
+    ? buildMultiSubLine()
+    : activePer !== "day"
+    ? t("card_period_sub", { per: periodSub(activePer), today: fmtNum(h.effective) })
     : h.routed !== 0
     ? t("card_direct_routed", { d: fmtNum(h.direct), r: `${h.routed > 0 ? "+" : ""}${fmtNum(h.routed)}` })
     : t("card_times_today", { n: h.event_count });
@@ -719,8 +794,8 @@ function renderHabitCardHtml(h, opts = {}) {
     ? hasTodayMeasure && h.unit
       ? `<span class="hc-denom">${esc(h.unit)}</span>`
       : ""
-    : h.target != null && h.kind !== "neutral"
-    ? `<span class="hc-denom">/ ${fmtNum(h.target)}${periodShort(per)}</span>`
+    : activeTarget != null && h.kind !== "neutral"
+    ? `<span class="hc-denom">/ ${fmtNum(activeTarget)}${periodShort(activePer)}</span>`
     : h.unit && h.unit !== "x"
     ? `<span class="hc-denom">${esc(h.unit)}</span>`
     : "";
@@ -1102,7 +1177,8 @@ function isHabitDormantNow(h, selectedIds, connectedToSelected) {
   if (Number(h.direct || 0) !== 0 || Number(h.routed || 0) !== 0) return false;
   if (selectedIds.includes(h.id) || connectedToSelected.has(h.id)) return false;
   if (Number(h.days_since_created ?? 0) < 7) return false;
-  if (h.target != null && ((h.target_period || "day") === "day" || h.target_period === "24h")) return false;
+  const tKeys = habitTargetKeys(h);
+  if (tKeys.includes("day") || tKeys.includes("24h")) return false;
   const med = h.median_interval_days != null ? Number(h.median_interval_days) : null;
   const sinceLast = h.days_since_last != null ? Number(h.days_since_last) : null;
   // Rare multi-week / multi-month cadence (e.g. Psilocybin every 3-6 months): fold right away until ~72% of cycle elapsed!
@@ -1110,7 +1186,7 @@ function isHabitDormantNow(h, selectedIds, connectedToSelected) {
   // Single or sporadic event inactive for >14 days and not yet due
   if (sinceLast != null && sinceLast > 14 && (med == null || sinceLast < 0.72 * med)) return true;
   // Never used and >14 days old without a target
-  if ((h.total_events || 0) === 0 && Number(h.days_since_created ?? 0) >= 14 && h.target == null) return true;
+  if ((h.total_events || 0) === 0 && Number(h.days_since_created ?? 0) >= 14 && tKeys.length === 0) return true;
   return false;
 }
 
@@ -1126,7 +1202,8 @@ function isHabitInFocusNow(h, _incomingTargets, selectedIds, connectedToSelected
   if (h.active_since) return true;
   if (selectedIds.includes(h.id) || connectedToSelected.has(h.id)) return true;
   if (h.kind === "max" && (h.status === "warning" || h.status === "exceeded")) return true;
-  if (h.kind === "min" && h.target != null && h.status !== "met") return true;
+  const hasTarget = habitTargetKeys(h).length > 0;
+  if (h.kind === "min" && hasTarget && h.status !== "met") return true;
   if (h.kind === "measure" && (h.event_count || 0) === 0) return true;
   if (isHabitCadenceDue(h)) return true;
   return false;
@@ -1159,11 +1236,13 @@ function computeSmartScore(h, ctx) {
   const hrFit = Number(h.hour_fit || 0);
   const isGoalMet = h.kind === "min" && h.status === "met";
   const isMeasuredToday = h.kind === "measure" && (h.event_count || 0) > 0;
-  const isOpenTargetGoal = h.kind === "min" && h.target != null && !isGoalMet;
+  const hasAnyTarget = habitTargetKeys(h).length > 0;
+  const activePer = h.active_target_period || h.target_period || "day";
+  const isOpenTargetGoal = h.kind === "min" && hasAnyTarget && !isGoalMet;
   const peakDoneNow = !isOpenTargetGoal && !isGoalMet && h.kind !== "max" && h.kind !== "measure" && isLoggedInCurrentPeakWindow(h);
 
   if (isOpenTargetGoal) {
-    score += (h.target_period || "day") === "day" || h.target_period === "24h" ? 110 : 85;
+    score += activePer === "day" || activePer === "24h" ? 110 : 85;
     if (h.status === "in_progress") score += 12;
   }
   if (h.kind === "measure") {
@@ -4499,14 +4578,44 @@ function bindUnitAutocomplete(inputSel, boxSel) {
   });
 }
 
+function syncHabitFormTargetsVisibility() {
+  const kind = $("#hf-kind") ? $("#hf-kind").value : "neutral";
+  const wrap = $("#hf-targets-field");
+  if (!wrap) return;
+  wrap.classList.toggle("hidden", kind === "measure");
+  wrap.classList.toggle("is-muted", kind === "neutral");
+}
+
+function setHabitFormTargetsUI(targetsMap = {}) {
+  const ids = { day: "#hf-tgt-day", "24h": "#hf-tgt-24h", week: "#hf-tgt-week", month: "#hf-tgt-month" };
+  for (const p of PERIOD_ORDER) {
+    const el = $(ids[p]);
+    if (el) el.value = targetsMap && targetsMap[p] != null ? targetsMap[p] : "";
+  }
+}
+
+function readHabitFormTargetsUI() {
+  const ids = { day: "#hf-tgt-day", "24h": "#hf-tgt-24h", week: "#hf-tgt-week", month: "#hf-tgt-month" };
+  const out = {};
+  for (const p of PERIOD_ORDER) {
+    const el = $(ids[p]);
+    if (!el) continue;
+    const raw = el.value.trim().replace(",", ".");
+    if (raw === "") continue;
+    const num = Number(raw);
+    if (Number.isFinite(num) && num >= 0) out[p] = num;
+  }
+  return out;
+}
+
 function resetHabitForm() {
   $("#habit-form-title").textContent = t("hf_title_new");
   $("#hf-id").value = "";
   $("#hf-name").value = "";
   clearHabitNameMatches();
   $("#hf-kind").value = "neutral";
-  $("#hf-target").value = "";
-  $("#hf-period").value = "day";
+  setHabitFormTargetsUI({});
+  syncHabitFormTargetsVisibility();
   $("#hf-unit").value = "x";
   if ($("#hf-step")) $("#hf-step").value = "1";
   const firstSw = $("#hf-colors .swatch");
@@ -4550,8 +4659,8 @@ function populateHabitForm(habitId, opts = {}) {
   $("#hf-id").value = h.id;
   $("#hf-name").value = h.name;
   $("#hf-kind").value = h.kind;
-  $("#hf-target").value = h.target != null ? h.target : "";
-  $("#hf-period").value = h.target_period || "day";
+  setHabitFormTargetsUI(habitTargetsMap(h));
+  syncHabitFormTargetsVisibility();
   $("#hf-unit").value = h.unit || "x";
   if ($("#hf-step")) $("#hf-step").value = String(habitTapStep(h));
   $("#hf-color").value = h.color || "#2563eb";
@@ -7042,6 +7151,7 @@ function bindEvents() {
       if (kind === "measure" && unitInp.value.trim() === "x") unitInp.value = "";
       else if (kind !== "measure" && unitInp.value.trim() === "") unitInp.value = "x";
     }
+    syncHabitFormTargetsVisibility();
   });
   $("#hf-group").addEventListener("input", renderHabitGroupChips);
   $("#hf-group-chips").addEventListener("click", (e) => {
@@ -7729,7 +7839,10 @@ function bindEvents() {
       }
     }
     const kind = $("#hf-kind").value;
-    const rawT = $("#hf-target").value.trim();
+    const targetsMap = kind !== "measure" ? readHabitFormTargetsUI() : {};
+    const tKeys = PERIOD_ORDER.filter((p) => targetsMap[p] !== undefined);
+    const primaryPeriod = tKeys.length ? tKeys[0] : "day";
+    const primaryTarget = tKeys.length ? targetsMap[primaryPeriod] : null;
     const rawB = $("#hf-block-min").value.trim();
     const rawS = ($("#hf-step") ? $("#hf-step").value : "1").trim().replace(",", ".");
     const parsedStep = Number(rawS);
@@ -7737,9 +7850,10 @@ function bindEvents() {
     const payload = {
       name: cleanName,
       kind,
-      target: kind !== "measure" && rawT !== "" ? Number(rawT) : null,
-      target_period: $("#hf-period").value || "day",
-      clear_target: kind === "measure" || rawT === "",
+      target: primaryTarget,
+      target_period: primaryPeriod,
+      targets: targetsMap,
+      clear_target: kind === "measure" || tKeys.length === 0,
       unit: kind === "measure" ? rawUnit : rawUnit || "x",
       tap_step: Number.isFinite(parsedStep) && parsedStep > 0 ? parsedStep : 1,
       color: $("#hf-color").value,
