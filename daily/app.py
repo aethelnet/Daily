@@ -93,6 +93,7 @@ class HabitCreate(BaseModel):
     kind: str = "neutral"
     target: float | None = None
     target_period: str = "day"
+    targets: dict[str, float] | None = None
     unit: str | None = None
     color: str = "#2563eb"
     nudge_enabled: bool = False
@@ -110,6 +111,7 @@ class HabitUpdate(BaseModel):
     kind: str | None = None
     target: float | None = None
     target_period: str | None = None
+    targets: dict[str, float] | None = None
     clear_target: bool = False
     unit: str | None = None
     color: str | None = None
@@ -492,6 +494,7 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
                 kind=payload.kind,
                 target=payload.target,
                 target_period=payload.target_period,
+                targets=payload.targets,
                 unit=payload.unit,
                 color=payload.color,
                 nudge_enabled=payload.nudge_enabled,
@@ -513,6 +516,7 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
         clear_target = raw.pop("clear_target", False)
         if clear_target:
             raw["target"] = None
+            raw["targets"] = {}
         clear_block = raw.pop("clear_block_minutes", False)
         if clear_block:
             raw["block_minutes"] = None

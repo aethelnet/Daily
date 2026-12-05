@@ -1609,6 +1609,138 @@ class TestDailyCore(unittest.TestCase):
         self.assertEqual(revived.status_code, 200)
         self.assertEqual(len(list_edges(db_path=self.db)), 2)
 
+    def test_multi_window_targets_bottleneck_evaluation_and_e2ee_sync(self) -> None:
+        from datetime import datetime
+        from daily.analytics import compute_day_summary
+        from daily.db import get_conn, list_habits
+        from daily.e2ee import export_local_state_for_vault, merge_remote_state_into_db
+
+        app = create_app(db_path=self.db, enable_nudge_loop=False)
+        client = TestClient(app)
+
+        # 1. Create a max habit with BOTH rolling 24h (<= 3) AND rolling 7d (<= 18) limits
+        lim = client.post(
+            "/api/habits",
+            json={
+                "name": "Joints",
+                "kind": "max",
+                "targets": {"24h": 3, "week": 18},
+            },
+        ).json()
+        self.assertEqual(lim["targets"], {"24h": 3.0, "week": 18.0})
+        # Legacy fields stay synced to the shortest active window
+        self.assertEqual(lim["target"], 3.0)
+        self.assertEqual(lim["target_period"], "24h")
+
+        # 2. Create a min habit with BOTH daily (>= 1) AND rolling 7d (>= 5) targets
+        sport = client.post(
+            "/api/habits",
+            json={
+                "name": "Training",
+                "kind": "min",
+                "targets": {"day": 1, "week": 5},
+            },
+        ).json()
+        self.assertEqual(sport["targets"], {"day": 1.0, "week": 5.0})
+        self.assertEqual(sport["target"], 1.0)
+        self.assertEqual(sport["target_period"], "day")
+
+        # Case A (max): 2 in last 24h (66.7%), 10 in last 7d (55.6%) -> within_limit, bottleneck = 24h
+        for d_iso, amt in [
+            ("2026-12-01", 3),
+            ("2026-12-02", 3),
+            ("2026-12-03", 2),
+            ("2026-12-06", 2),
+        ]:
+            client.post("/api/events", json={"habit_id": lim["id"], "amount": amt, "occurred_at": f"{d_iso}T14:00:00"})
+
+        s1 = compute_day_summary(day="2026-12-06", db_path=self.db, now_dt=datetime(2026, 12, 6, 18, 0, 0))
+        c1 = next(h for h in s1["habits"] if h["id"] == lim["id"])
+        self.assertEqual(c1["status"], "within_limit")
+        self.assertEqual(c1["active_target_period"], "24h")
+        self.assertEqual(c1["active_target"], 3.0)
+        self.assertEqual(c1["period_effective"], 2.0)
+        self.assertEqual(c1["period_effectives"], {"24h": 2.0, "week": 10.0})
+
+        # Case B (max): Add 6 earlier in the week -> 24h = 2/3 (66.7% ok), 7d = 16/18 (88.9% warning!) -> bottleneck switches to week!
+        client.post("/api/events", json={"habit_id": lim["id"], "amount": 3, "occurred_at": "2026-12-04T15:00:00"})
+        client.post("/api/events", json={"habit_id": lim["id"], "amount": 3, "occurred_at": "2026-12-05T10:00:00"})
+        s2 = compute_day_summary(day="2026-12-06", db_path=self.db, now_dt=datetime(2026, 12, 6, 18, 0, 0))
+        c2 = next(h for h in s2["habits"] if h["id"] == lim["id"])
+        self.assertEqual(c2["status"], "warning")
+        self.assertEqual(c2["active_target_period"], "week")
+        self.assertEqual(c2["active_target"], 18.0)
+        self.assertEqual(c2["period_effective"], 16.0)
+        self.assertEqual(c2["window_statuses"], {"24h": "within_limit", "week": "warning"})
+
+        # Case C (max): Push 7d over 18 (19/18) while 24h stays 2/3 -> exceeded, bottleneck = week!
+        client.post("/api/events", json={"habit_id": lim["id"], "amount": 3, "occurred_at": "2026-12-04T20:00:00"})
+        s3 = compute_day_summary(day="2026-12-06", db_path=self.db, now_dt=datetime(2026, 12, 6, 18, 0, 0))
+        c3 = next(h for h in s3["habits"] if h["id"] == lim["id"])
+        self.assertEqual(c3["status"], "exceeded")
+        self.assertEqual(c3["active_target_period"], "week")
+        self.assertEqual(c3["period_effective"], 19.0)
+
+        # Case D (max): New habit where 24h is exceeded (4/3) while 7d is fine (10/18) -> exceeded, bottleneck = 24h!
+        lim2 = client.post(
+            "/api/habits",
+            json={"name": "Kaffee", "kind": "max", "targets": {"24h": 3, "week": 18}},
+        ).json()
+        client.post("/api/events", json={"habit_id": lim2["id"], "amount": 6, "occurred_at": "2026-12-02T10:00:00"})
+        client.post("/api/events", json={"habit_id": lim2["id"], "amount": 4, "occurred_at": "2026-12-06T12:00:00"})
+        s4 = compute_day_summary(day="2026-12-06", db_path=self.db, now_dt=datetime(2026, 12, 6, 18, 0, 0))
+        c4 = next(h for h in s4["habits"] if h["id"] == lim2["id"])
+        self.assertEqual(c4["status"], "exceeded")
+        self.assertEqual(c4["active_target_period"], "24h")
+        self.assertEqual(c4["period_effective"], 4.0)
+
+        # Case E (min): day=0/1 & week=2/5 -> in_progress (active=day); then log 1 today -> day met, week=3/5 -> shifts to week!
+        client.post("/api/events", json={"habit_id": sport["id"], "amount": 2, "occurred_at": "2026-12-04T10:00:00"})
+        sm1 = compute_day_summary(day="2026-12-06", db_path=self.db, now_dt=datetime(2026, 12, 6, 18, 0, 0))
+        cs1 = next(h for h in sm1["habits"] if h["id"] == sport["id"])
+        self.assertEqual(cs1["status"], "in_progress")
+        self.assertEqual(cs1["active_target_period"], "day")
+        self.assertEqual(cs1["period_effective"], 0.0)
+
+        client.post("/api/events", json={"habit_id": sport["id"], "amount": 1, "occurred_at": "2026-12-06T11:00:00"})
+        sm2 = compute_day_summary(day="2026-12-06", db_path=self.db, now_dt=datetime(2026, 12, 6, 18, 0, 0))
+        cs2 = next(h for h in sm2["habits"] if h["id"] == sport["id"])
+        self.assertEqual(cs2["status"], "in_progress")
+        self.assertEqual(cs2["active_target_period"], "week")
+        self.assertEqual(cs2["active_target"], 5.0)
+        self.assertEqual(cs2["period_effective"], 3.0)
+        self.assertEqual(cs2["window_statuses"], {"day": "met", "week": "in_progress"})
+
+        # Add 2 more -> day=3/1 (met) & week=5/5 (met) -> overall met!
+        client.post("/api/events", json={"habit_id": sport["id"], "amount": 2, "occurred_at": "2026-12-06T16:00:00"})
+        sm3 = compute_day_summary(day="2026-12-06", db_path=self.db, now_dt=datetime(2026, 12, 6, 18, 0, 0))
+        cs3 = next(h for h in sm3["habits"] if h["id"] == sport["id"])
+        self.assertEqual(cs3["status"], "met")
+        self.assertEqual(cs3["active_target_period"], "day")
+
+        # E2EE sync preserves multi-window targets cleanly across devices (INSERT & LWW UPDATE)
+        peer_db = Path(self.tmp.name) / "peer_multi_targets.db"
+        init_db(peer_db)
+        merge_remote_state_into_db(export_local_state_for_vault(self.db), db_path=peer_db)
+        peer_h = {h["id"]: h for h in list_habits(db_path=peer_db)}
+        self.assertEqual(peer_h[lim["id"]]["targets"], {"24h": 3.0, "week": 18.0})
+        self.assertEqual(peer_h[sport["id"]]["targets"], {"day": 1.0, "week": 5.0})
+
+        # PATCH multi-window targets -> add month limit & propagate via E2EE LWW
+        with get_conn(peer_db) as conn:
+            conn.execute("UPDATE habits SET updated_at = '2020-01-01T00:00:00' WHERE id = ?", (lim["id"],))
+        upd = client.patch(f"/api/habits/{lim['id']}", json={"targets": {"24h": 2, "week": 14, "month": 50}}).json()
+        self.assertEqual(upd["targets"], {"24h": 2.0, "week": 14.0, "month": 50.0})
+        self.assertEqual(upd["target"], 2.0)
+        merge_remote_state_into_db(export_local_state_for_vault(self.db), db_path=peer_db)
+        peer_lim = next(h for h in list_habits(db_path=peer_db) if h["id"] == lim["id"])
+        self.assertEqual(peer_lim["targets"], {"24h": 2.0, "week": 14.0, "month": 50.0})
+
+        # Clearing targets via clear_target=True resets both targets and legacy target
+        cleared = client.patch(f"/api/habits/{lim['id']}", json={"clear_target": True}).json()
+        self.assertEqual(cleared["targets"], {})
+        self.assertIsNone(cleared["target"])
+
 
 if __name__ == "__main__":
     unittest.main()

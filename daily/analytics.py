@@ -90,6 +90,7 @@ def compute_note_tag_stats(
 
 from .db import (
     DEFAULT_DB_PATH,
+    PERIOD_ORDER,
     get_last_used_map,
     list_edges,
     list_events,
@@ -176,9 +177,7 @@ def compute_signed_rollups(
     return {k: round(v, 2) for k, v in routed.items()}, contributors
 
 
-def evaluate_goal_status(habit: dict[str, Any], effective: float) -> str:
-    kind = habit["kind"]
-    target = habit.get("target")
+def _single_goal_status(kind: str, target: float | None, effective: float) -> str:
     if target is None or kind in {"neutral", "measure"}:
         return "neutral"
     t = float(target)
@@ -194,6 +193,85 @@ def evaluate_goal_status(habit: dict[str, Any], effective: float) -> str:
     if t > 0 and effective >= t * 0.8:
         return "warning"
     return "within_limit"
+
+
+def evaluate_goal_status(habit: dict[str, Any], effective: float) -> str:
+    return _single_goal_status(habit["kind"], habit.get("target"), effective)
+
+
+def evaluate_multi_goal(habit: dict[str, Any], eff_by_period: dict[str, float]) -> dict[str, Any]:
+    """Evaluate all configured period windows and pick the single active bottleneck window."""
+    kind = habit.get("kind") or "neutral"
+    raw_targets = habit.get("targets")
+    targets: dict[str, float] = {}
+    if kind != "measure":
+        if isinstance(raw_targets, dict) and raw_targets:
+            for p in PERIOD_ORDER:
+                if p in raw_targets and raw_targets[p] is not None:
+                    targets[p] = float(raw_targets[p])
+        elif habit.get("target") is not None:
+            per_fb = habit.get("target_period") or "day"
+            if per_fb not in PERIOD_ORDER:
+                per_fb = "day"
+            targets = {per_fb: float(habit["target"])}
+
+    fallback_per = habit.get("target_period") or "day"
+    if fallback_per not in PERIOD_ORDER:
+        fallback_per = "day"
+    fallback_eff = round(float(eff_by_period.get(fallback_per, eff_by_period.get("day", 0.0))), 2)
+
+    if not targets or kind in {"neutral", "measure"}:
+        return {
+            "targets": targets,
+            "period_effectives": {},
+            "window_statuses": {},
+            "active_target_period": fallback_per,
+            "active_target": None,
+            "period_effective": fallback_eff,
+            "status": "neutral",
+        }
+
+    ordered_keys = [p for p in PERIOD_ORDER if p in targets]
+    period_effectives = {
+        p: round(float(eff_by_period.get(p, eff_by_period.get("day", 0.0))), 2)
+        for p in ordered_keys
+    }
+    window_statuses = {
+        p: _single_goal_status(kind, targets[p], period_effectives[p])
+        for p in ordered_keys
+    }
+
+    if kind == "max":
+        sev_rank = {"exceeded": 3, "warning": 2, "within_limit": 1}
+
+        def max_score(p: str) -> tuple[int, float, int]:
+            st = window_statuses[p]
+            t = targets[p]
+            e = period_effectives[p]
+            ratio = (max(0.0, e) / t) if t > 0 else (float("inf") if e > 0 else 0.0)
+            return (sev_rank.get(st, 0), ratio, -PERIOD_ORDER.index(p))
+
+        best_p = max(ordered_keys, key=max_score)
+        overall_status = window_statuses[best_p]
+    else:
+        # kind == "min": met only when ALL configured windows are met; otherwise focus shortest unmet window
+        unmet = [p for p in ordered_keys if window_statuses[p] != "met"]
+        if not unmet:
+            overall_status = "met"
+            best_p = ordered_keys[0]
+        else:
+            overall_status = "in_progress" if any(period_effectives[p] > 0 for p in ordered_keys) else "pending"
+            best_p = unmet[0]
+
+    return {
+        "targets": targets,
+        "period_effectives": period_effectives,
+        "window_statuses": window_statuses,
+        "active_target_period": best_p,
+        "active_target": targets[best_p],
+        "period_effective": period_effectives[best_p],
+        "status": overall_status,
+    }
 
 
 def compute_day_summary(
@@ -255,9 +333,15 @@ def compute_day_summary(
             pass
         hist_total_by_h[eh] += 1
 
-    # Period totals (24h / week / month) for habits with target_period != 'day'
-    period_eff_map: dict[str, float] = {}
-    has_non_daily = any((h.get("target_period") or "day") != "day" for h in active_habits)
+    # Period totals (24h / week / month) for habits with any non-daily target window
+    h24_eff_map: dict[str, float] = {}
+    week_eff_map: dict[str, float] = {}
+    month_eff_map: dict[str, float] = {}
+    has_non_daily = any(
+        (h.get("target_period") or "day") != "day"
+        or any(k != "day" for k in (h.get("targets") or {}).keys())
+        for h in active_habits
+    )
     if has_non_daily:
         d_obj = target_d_obj
         # Honest rolling 24h / 7-day / 30-day windows (zero midnight or Monday reset loopholes!)
@@ -304,13 +388,10 @@ def compute_day_summary(
         month_routed, _ = compute_signed_rollups(month_direct, habits_by_id, edges)
         for h in active_habits:
             hid = h["id"]
-            per = h.get("target_period") or "day"
-            if per == "24h" and h24_start is not None:
-                period_eff_map[hid] = round(h24_direct[hid] + h24_routed.get(hid, 0.0), 2)
-            elif per == "week":
-                period_eff_map[hid] = round(week_direct[hid] + week_routed.get(hid, 0.0), 2)
-            elif per == "month":
-                period_eff_map[hid] = round(month_direct[hid] + month_routed.get(hid, 0.0), 2)
+            if h24_start is not None:
+                h24_eff_map[hid] = round(h24_direct[hid] + h24_routed.get(hid, 0.0), 2)
+            week_eff_map[hid] = round(week_direct[hid] + week_routed.get(hid, 0.0), 2)
+            month_eff_map[hid] = round(month_direct[hid] + month_routed.get(hid, 0.0), 2)
 
     outgoing_rollups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for e in edges:
@@ -334,7 +415,14 @@ def compute_day_summary(
         r_val = round(routed.get(hid, 0.0), 2)
         eff = round(d_val + r_val, 2)
         per = h.get("target_period") or "day"
-        p_eff = period_eff_map.get(hid, eff)
+        eff_by_period = {
+            "day": eff,
+            "24h": h24_eff_map.get(hid, eff),
+            "week": week_eff_map.get(hid, eff),
+            "month": month_eff_map.get(hid, eff),
+        }
+        goal_eval = evaluate_multi_goal(h, eff_by_period)
+        p_eff = goal_eval["period_effective"]
 
         # Cadence metrics (median interval between distinct logged days + days since last/created)
         sorted_days = sorted(hist_days_by_h.get(hid, set()))
@@ -378,6 +466,11 @@ def compute_day_summary(
             {
                 **h,
                 "target_period": per,
+                "targets": goal_eval["targets"],
+                "active_target_period": goal_eval["active_target_period"],
+                "active_target": goal_eval["active_target"],
+                "period_effectives": goal_eval["period_effectives"],
+                "window_statuses": goal_eval["window_statuses"],
                 "direct": d_val,
                 "routed": r_val,
                 "effective": eff,
@@ -390,7 +483,7 @@ def compute_day_summary(
                 "hour_fit": hour_fit,
                 "last_used_at": last_used.get(hid),
                 "last_value": last_val_by_h.get(hid),
-                "status": evaluate_goal_status(h, p_eff),
+                "status": goal_eval["status"],
                 "contributors": contributors.get(hid, []),
                 "routes_to": outgoing_rollups.get(hid, []),
             }

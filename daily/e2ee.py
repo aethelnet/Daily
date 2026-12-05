@@ -33,11 +33,13 @@ from .db import (
     DEFAULT_DB_PATH,
     get_conn,
     get_settings,
+    hydrate_habit_row,
     list_edges,
     list_events,
     list_habits,
     list_snapshots,
     list_state_dimensions,
+    normalize_habit_targets,
     now_iso,
     update_settings,
 )
@@ -166,7 +168,7 @@ def build_e2ee_pairing_bundle(
 def export_local_state_for_vault(db_path: Path = DEFAULT_DB_PATH) -> dict[str, Any]:
     """Snapshot complete local DB state (including soft-deleted tombstones) for conflict-free merge."""
     with get_conn(db_path) as conn:
-        habits = [dict(r) for r in conn.execute("SELECT * FROM habits ORDER BY sort_order ASC, created_at ASC").fetchall()]
+        habits = [hydrate_habit_row(r) for r in conn.execute("SELECT * FROM habits ORDER BY sort_order ASC, created_at ASC").fetchall()]
         edges = [dict(r) for r in conn.execute("SELECT * FROM habit_edges ORDER BY id ASC").fetchall()]
         events = [dict(r) for r in conn.execute("SELECT * FROM events ORDER BY id ASC").fetchall()]
         dims = [dict(r) for r in conn.execute("SELECT * FROM state_dimensions ORDER BY sort_order ASC").fetchall()]
@@ -239,17 +241,25 @@ def merge_remote_state_into_db(remote: dict[str, Any], db_path: Path = DEFAULT_D
                 # Avoid unique name conflict if renamed elsewhere
                 if conn.execute("SELECT 1 FROM habits WHERE lower(name) = lower(?)", (rh["name"],)).fetchone():
                     continue
+                _, r_target, r_period, r_targets_json = normalize_habit_targets(
+                    targets=rh.get("targets") if isinstance(rh.get("targets"), dict) else None,
+                    target=rh.get("target"),
+                    target_period=rh.get("target_period", "day"),
+                    targets_json=rh.get("targets_json"),
+                    kind=rh.get("kind", "neutral"),
+                )
                 conn.execute(
                     """
-                    INSERT INTO habits(id, name, kind, target, target_period, unit, color, nudge_enabled, nudge_lead_min, nudge_alternatives, reminder_time, reminder_days, block_minutes, tap_step, group_name, active_since, sort_order, archived, created_at, updated_at)
-                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO habits(id, name, kind, target, target_period, targets_json, unit, color, nudge_enabled, nudge_lead_min, nudge_alternatives, reminder_time, reminder_days, block_minutes, tap_step, group_name, active_since, sort_order, archived, created_at, updated_at)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         hid,
                         rh["name"],
                         rh.get("kind", "neutral"),
-                        rh.get("target"),
-                        rh.get("target_period", "day"),
+                        r_target,
+                        r_period,
+                        r_targets_json,
                         rh.get("unit", "x"),
                         rh.get("color", "#2563eb"),
                         1 if rh.get("nudge_enabled") else 0,
@@ -272,18 +282,27 @@ def merge_remote_state_into_db(remote: dict[str, Any], db_path: Path = DEFAULT_D
             else:
                 l_upd = lh.get("updated_at") or lh.get("created_at") or ""
                 if r_upd > l_upd:
+                    r_kind = rh.get("kind", lh["kind"])
+                    _, r_target, r_period, r_targets_json = normalize_habit_targets(
+                        targets=rh.get("targets") if isinstance(rh.get("targets"), dict) else None,
+                        target=rh.get("target"),
+                        target_period=rh.get("target_period", lh.get("target_period", "day")),
+                        targets_json=rh.get("targets_json"),
+                        kind=r_kind,
+                    )
                     conn.execute(
                         """
-                        UPDATE habits SET name=?, kind=?, target=?, target_period=?, unit=?, color=?, nudge_enabled=?,
+                        UPDATE habits SET name=?, kind=?, target=?, target_period=?, targets_json=?, unit=?, color=?, nudge_enabled=?,
                             nudge_lead_min=?, nudge_alternatives=?, reminder_time=?, reminder_days=?,
                             block_minutes=?, tap_step=?, group_name=?, active_since=?, sort_order=?, archived=?, updated_at=?
                         WHERE id = ?
                         """,
                         (
                             rh["name"],
-                            rh.get("kind", lh["kind"]),
-                            rh.get("target"),
-                            rh.get("target_period", lh.get("target_period", "day")),
+                            r_kind,
+                            r_target,
+                            r_period,
+                            r_targets_json,
                             rh.get("unit", lh["unit"]),
                             rh.get("color", lh["color"]),
                             1 if rh.get("nudge_enabled") else 0,

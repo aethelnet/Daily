@@ -28,7 +28,8 @@ def _default_db_path() -> Path:
 DEFAULT_DB_PATH = _default_db_path()
 
 VALID_KINDS = {"min", "max", "neutral", "measure"}
-VALID_PERIODS = {"day", "24h", "week", "month"}
+PERIOD_ORDER = ("day", "24h", "week", "month")
+VALID_PERIODS = set(PERIOD_ORDER)
 VALID_RELATIONS = {"rollup", "hypothesis"}
 VALID_WINDOWS = {"any", "morning", "afternoon", "evening", "night"}
 VALID_SOURCES = {"tap", "retro", "manual"}
@@ -62,6 +63,97 @@ def _clean_scale_max(raw: Any, fallback: int = 5) -> int:
         return max(2, min(10, v))
     except Exception:
         return fallback
+
+
+def parse_targets_map(raw: Any) -> dict[str, float]:
+    """Parse a targets dict or JSON string into an ordered {period: float} map."""
+    if raw is None:
+        return {}
+    obj = raw
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return {}
+        try:
+            obj = json.loads(s)
+        except Exception:
+            return {}
+    if not isinstance(obj, dict):
+        return {}
+    clean: dict[str, float] = {}
+    for per in PERIOD_ORDER:
+        if per not in obj:
+            continue
+        val = obj[per]
+        if val is None or val == "":
+            continue
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            continue
+        if num != num or num < 0 or num == float("inf"):
+            continue
+        clean[per] = round(num, 4)
+    return clean
+
+
+def normalize_habit_targets(
+    targets: dict[str, Any] | None = None,
+    target: float | None = None,
+    target_period: str = "day",
+    targets_json: str | None = None,
+    kind: str | None = None,
+) -> tuple[dict[str, float], float | None, str, str]:
+    """Normalize multi-window targets and derive backwards-compatible (target, target_period, targets_json)."""
+    clean_period = (target_period or "day").strip()
+    if clean_period not in VALID_PERIODS:
+        raise ValueError(f"Invalid target_period: {clean_period}")
+    if kind == "measure":
+        return {}, None, "day", "{}"
+
+    if targets is not None:
+        clean_map = parse_targets_map(targets)
+    elif targets_json is not None and str(targets_json).strip() not in {"", "{}"}:
+        clean_map = parse_targets_map(targets_json)
+    else:
+        clean_map = {}
+
+    if targets is None and not clean_map and target is not None:
+        try:
+            t_num = float(target)
+        except (TypeError, ValueError):
+            t_num = -1.0
+        if t_num == t_num and t_num >= 0 and t_num != float("inf"):
+            clean_map = {clean_period: round(t_num, 4)}
+
+    if clean_map:
+        primary_period = next(p for p in PERIOD_ORDER if p in clean_map)
+        primary_target: float | None = clean_map[primary_period]
+    else:
+        primary_period = clean_period
+        primary_target = None
+
+    return clean_map, primary_target, primary_period, json.dumps(clean_map, separators=(",", ":"))
+
+
+def hydrate_habit_row(row: Any) -> dict[str, Any]:
+    """Convert a SQLite habits row to dict with parsed multi-window `targets` map."""
+    d = dict(row)
+    per = d.get("target_period") or "day"
+    if per not in VALID_PERIODS:
+        per = "day"
+    t_map = parse_targets_map(d.get("targets_json"))
+    if not t_map and d.get("target") is not None and d.get("kind") != "measure":
+        try:
+            t_num = float(d["target"])
+            if t_num == t_num and t_num >= 0:
+                t_map = {per: round(t_num, 4)}
+        except (TypeError, ValueError):
+            t_map = {}
+    d["target_period"] = per
+    d["targets"] = t_map
+    d["targets_json"] = json.dumps(t_map, separators=(",", ":"))
+    return d
 
 
 def now_iso() -> str:
@@ -174,6 +266,8 @@ def init_db(db_path: Path = DEFAULT_DB_PATH) -> Path:
             conn.execute("ALTER TABLE habits ADD COLUMN tap_step REAL NOT NULL DEFAULT 1.0")
         if "group_name" not in hab_cols:
             conn.execute("ALTER TABLE habits ADD COLUMN group_name TEXT NOT NULL DEFAULT ''")
+        if "targets_json" not in hab_cols:
+            conn.execute("ALTER TABLE habits ADD COLUMN targets_json TEXT NOT NULL DEFAULT '{}'")
         conn.execute("UPDATE habits SET updated_at = created_at WHERE updated_at IS NULL")
 
         # Idempotent table rebuild for legacy SQLite DBs whose CHECK constraint predates kind='measure'
@@ -205,7 +299,8 @@ def init_db(db_path: Path = DEFAULT_DB_PATH) -> Path:
                         block_minutes INTEGER,
                         active_since TEXT,
                         tap_step REAL NOT NULL DEFAULT 1.0,
-                        group_name TEXT NOT NULL DEFAULT ''
+                        group_name TEXT NOT NULL DEFAULT '',
+                        targets_json TEXT NOT NULL DEFAULT '{}'
                     )
                     """
                 )
@@ -215,13 +310,13 @@ def init_db(db_path: Path = DEFAULT_DB_PATH) -> Path:
                         id, name, kind, target, unit, color, nudge_enabled, nudge_lead_min,
                         nudge_alternatives, sort_order, archived, created_at, updated_at,
                         reminder_time, reminder_days, target_period, block_minutes, active_since,
-                        tap_step, group_name
+                        tap_step, group_name, targets_json
                     )
                     SELECT
                         id, name, kind, target, unit, color, nudge_enabled, nudge_lead_min,
                         nudge_alternatives, sort_order, archived, created_at, updated_at,
                         reminder_time, reminder_days, target_period, block_minutes, active_since,
-                        tap_step, group_name
+                        tap_step, group_name, targets_json
                     FROM habits
                     """
                 )
@@ -452,7 +547,7 @@ def list_habits(include_archived: bool = False, db_path: Path = DEFAULT_DB_PATH)
             rows = conn.execute("SELECT * FROM habits ORDER BY archived ASC, sort_order ASC, created_at ASC").fetchall()
         else:
             rows = conn.execute("SELECT * FROM habits WHERE archived = 0 ORDER BY sort_order ASC, created_at ASC").fetchall()
-    return [dict(r) for r in rows]
+    return [hydrate_habit_row(r) for r in rows]
 
 
 def _normalize_reminder_times(raw: str) -> str:
@@ -487,6 +582,7 @@ def create_habit(
     kind: str = "neutral",
     target: float | None = None,
     target_period: str = "day",
+    targets: dict[str, Any] | None = None,
     unit: str | None = None,
     color: str = "#2563eb",
     nudge_enabled: bool = False,
@@ -504,9 +600,12 @@ def create_habit(
         raise ValueError("Habit name cannot be empty")
     if kind not in VALID_KINDS:
         raise ValueError(f"Invalid kind: {kind}")
-    clean_period = (target_period or "day").strip()
-    if clean_period not in VALID_PERIODS:
-        raise ValueError(f"Invalid target_period: {clean_period}")
+    _, primary_target, clean_period, targets_json = normalize_habit_targets(
+        targets=targets,
+        target=target,
+        target_period=target_period,
+        kind=kind,
+    )
     clean_rtime = _normalize_reminder_times(reminder_time)
     clean_rdays = _normalize_reminder_days(reminder_days)
     clean_block = max(1, min(720, int(block_minutes))) if block_minutes is not None and int(block_minutes) > 0 else None
@@ -525,15 +624,16 @@ def create_habit(
         ts_now = now_iso()
         conn.execute(
             """
-            INSERT INTO habits(id, name, kind, target, target_period, unit, color, nudge_enabled, nudge_lead_min, nudge_alternatives, reminder_time, reminder_days, block_minutes, tap_step, group_name, active_since, sort_order, archived, created_at, updated_at)
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?, ?)
+            INSERT INTO habits(id, name, kind, target, target_period, targets_json, unit, color, nudge_enabled, nudge_lead_min, nudge_alternatives, reminder_time, reminder_days, block_minutes, tap_step, group_name, active_since, sort_order, archived, created_at, updated_at)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?, ?)
             """,
             (
                 hid,
                 clean_name,
                 kind,
-                target,
+                primary_target,
                 clean_period,
+                targets_json,
                 clean_unit,
                 color.strip() or "#2563eb",
                 1 if nudge_enabled else 0,
@@ -550,7 +650,7 @@ def create_habit(
             ),
         )
         row = conn.execute("SELECT * FROM habits WHERE id = ?", (hid,)).fetchone()
-    return dict(row)
+    return hydrate_habit_row(row)
 
 
 def update_habit(habit_id: str, fields: dict[str, Any], db_path: Path = DEFAULT_DB_PATH) -> dict[str, Any]:
@@ -559,6 +659,8 @@ def update_habit(habit_id: str, fields: dict[str, Any], db_path: Path = DEFAULT_
         "kind",
         "target",
         "target_period",
+        "targets",
+        "targets_json",
         "unit",
         "color",
         "nudge_enabled",
@@ -573,56 +675,106 @@ def update_habit(habit_id: str, fields: dict[str, Any], db_path: Path = DEFAULT_
         "sort_order",
         "archived",
     }
-    sets: list[str] = []
-    vals: list[Any] = []
-    for k, v in fields.items():
-        if k not in allowed:
-            continue
-        if k == "kind" and v not in VALID_KINDS:
-            raise ValueError(f"Invalid kind: {v}")
-        if k == "target_period":
-            v = str(v or "day").strip()
-            if v not in VALID_PERIODS:
-                raise ValueError(f"Invalid target_period: {v}")
-        if k == "name":
-            v = str(v).strip()
-            if not v:
-                raise ValueError("Habit name cannot be empty")
-        if k == "unit":
-            v = str(v or "").strip()
-        if k in {"nudge_enabled", "archived"}:
-            v = 1 if bool(v) else 0
-        if k == "nudge_lead_min":
-            v = max(5, min(180, int(v)))
-        if k == "block_minutes":
-            v = max(1, min(720, int(v))) if v is not None and int(v) > 0 else None
-        if k == "tap_step":
-            v = round(max(0.01, min(1000.0, float(v or 1.0))), 3)
-        if k == "group_name":
-            v = str(v or "").strip()[:48]
-        if k == "active_since":
-            v = str(v).strip() or None if v is not None else None
-        if k == "reminder_time":
-            v = _normalize_reminder_times(str(v or ""))
-        if k == "reminder_days":
-            v = _normalize_reminder_days(str(v or ""))
-        sets.append(f"{k} = ?")
-        vals.append(v)
-    if not sets:
+    work = {k: v for k, v in fields.items() if k in allowed}
+    if not work:
         with get_conn(db_path) as conn:
             row = conn.execute("SELECT * FROM habits WHERE id = ?", (habit_id,)).fetchone()
             if not row:
                 raise KeyError(f"Habit not found: {habit_id}")
-            return dict(row)
-    sets.append("updated_at = ?")
-    vals.append(now_iso())
-    vals.append(habit_id)
+            return hydrate_habit_row(row)
+
     with get_conn(db_path) as conn:
-        cur = conn.execute(f"UPDATE habits SET {', '.join(sets)} WHERE id = ?", vals)
-        if cur.rowcount == 0:
+        existing_row = conn.execute("SELECT * FROM habits WHERE id = ?", (habit_id,)).fetchone()
+        if not existing_row:
             raise KeyError(f"Habit not found: {habit_id}")
+        existing = hydrate_habit_row(existing_row)
+
+        next_kind = work.get("kind", existing["kind"])
+        if next_kind not in VALID_KINDS:
+            raise ValueError(f"Invalid kind: {next_kind}")
+
+        has_target_mutation = any(k in work for k in ("targets", "targets_json", "target", "target_period"))
+        if has_target_mutation or next_kind == "measure":
+            if "targets" in work:
+                _, p_target, p_period, t_json = normalize_habit_targets(
+                    targets=work["targets"] if isinstance(work["targets"], dict) else {},
+                    target_period=str(work.get("target_period") or existing.get("target_period") or "day"),
+                    kind=next_kind,
+                )
+            elif "targets_json" in work:
+                _, p_target, p_period, t_json = normalize_habit_targets(
+                    targets=parse_targets_map(work["targets_json"]),
+                    target_period=str(work.get("target_period") or existing.get("target_period") or "day"),
+                    kind=next_kind,
+                )
+            elif "target" in work:
+                raw_t = work["target"]
+                per = str(work.get("target_period") or existing.get("target_period") or "day").strip()
+                if per not in VALID_PERIODS:
+                    raise ValueError(f"Invalid target_period: {per}")
+                _, p_target, p_period, t_json = normalize_habit_targets(
+                    targets=({per: raw_t} if raw_t is not None else {}),
+                    target_period=per,
+                    kind=next_kind,
+                )
+            elif "target_period" in work:
+                per = str(work["target_period"] or "day").strip()
+                if per not in VALID_PERIODS:
+                    raise ValueError(f"Invalid target_period: {per}")
+                existing_t = existing.get("target")
+                _, p_target, p_period, t_json = normalize_habit_targets(
+                    targets=({per: existing_t} if existing_t is not None else {}),
+                    target_period=per,
+                    kind=next_kind,
+                )
+            else:
+                # next_kind == "measure"
+                p_target, p_period, t_json = None, "day", "{}"
+            work.pop("targets", None)
+            work["target"] = p_target
+            work["target_period"] = p_period
+            work["targets_json"] = t_json
+
+        sets: list[str] = []
+        vals: list[Any] = []
+        for k, v in work.items():
+            if k == "kind" and v not in VALID_KINDS:
+                raise ValueError(f"Invalid kind: {v}")
+            if k == "target_period":
+                v = str(v or "day").strip()
+                if v not in VALID_PERIODS:
+                    raise ValueError(f"Invalid target_period: {v}")
+            if k == "name":
+                v = str(v).strip()
+                if not v:
+                    raise ValueError("Habit name cannot be empty")
+            if k == "unit":
+                v = str(v or "").strip()
+            if k in {"nudge_enabled", "archived"}:
+                v = 1 if bool(v) else 0
+            if k == "nudge_lead_min":
+                v = max(5, min(180, int(v)))
+            if k == "block_minutes":
+                v = max(1, min(720, int(v))) if v is not None and int(v) > 0 else None
+            if k == "tap_step":
+                v = round(max(0.01, min(1000.0, float(v or 1.0))), 3)
+            if k == "group_name":
+                v = str(v or "").strip()[:48]
+            if k == "active_since":
+                v = str(v).strip() or None if v is not None else None
+            if k == "reminder_time":
+                v = _normalize_reminder_times(str(v or ""))
+            if k == "reminder_days":
+                v = _normalize_reminder_days(str(v or ""))
+            sets.append(f"{k} = ?")
+            vals.append(v)
+
+        sets.append("updated_at = ?")
+        vals.append(now_iso())
+        vals.append(habit_id)
+        conn.execute(f"UPDATE habits SET {', '.join(sets)} WHERE id = ?", vals)
         row = conn.execute("SELECT * FROM habits WHERE id = ?", (habit_id,)).fetchone()
-    return dict(row)
+    return hydrate_habit_row(row)
 
 
 def delete_habit(habit_id: str, db_path: Path = DEFAULT_DB_PATH) -> bool:
