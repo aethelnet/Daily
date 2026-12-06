@@ -3709,7 +3709,12 @@ function renderSetup(pairInfo = null, e2eeInfo = null) {
 function renderRollupList({ keepAcClosed = false } = {}) {
   const box = $("#rollup-list");
   if (!box) return;
-  const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
+  const isAiRouting = (state.settings && state.settings.routing_mode) === "tabpfn";
+  const srcEdges =
+    isAiRouting && Array.isArray(state.graphEdges) && state.graphEdges.length
+      ? state.graphEdges
+      : state.edges || [];
+  const rollups = srcEdges.filter((e) => e.relation_type === "rollup");
   if (!rollups.length) {
     box.innerHTML = `<div class="muted sm-text">${esc(t("no_rollups"))}</div>`;
     return;
@@ -3768,39 +3773,55 @@ function renderRollupList({ keepAcClosed = false } = {}) {
       .join(" · ");
   };
   const renderEdgeRow = (e, dir = "in") => {
-    const isEditing = activeEditEdgeId && String(activeEditEdgeId) === String(e.id);
+    const hasManualId = e.id != null && e.id !== "";
+    const isAiPure = !hasManualId && !!e.is_ai;
+    const hasPriorDiff =
+      isAiRouting &&
+      e.prior_weight != null &&
+      Math.abs(Number(e.weight) - Number(e.prior_weight)) > 1e-4;
+    const isAiChip = isAiRouting && (!!e.is_ai || hasPriorDiff);
+    const aiPrefix = isAiChip ? `${t("mode_ai")} ` : "";
+    const priorHint = hasPriorDiff
+      ? `<span class="muted sm-text mono" title="${esc(`Prior: ${e.prior_weight >= 0 ? "+" : ""}${fmtNum(e.prior_weight)} → ${t("mode_ai")}: ${e.weight >= 0 ? "+" : ""}${fmtNum(e.weight)}`)}">(${e.prior_weight >= 0 ? "+" : ""}${fmtNum(e.prior_weight)})</span>`
+      : "";
+    const isEditing = hasManualId && activeEditEdgeId && String(activeEditEdgeId) === String(e.id);
     const dstH = habitById[e.target_id];
     const tKind = (dstH && dstH.kind) || "neutral";
+    const rowAttrs = hasManualId
+      ? `class="route-cluster-row is-clickable${isEditing ? " is-editing" : ""}" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}"`
+      : `class="route-cluster-row is-ai-edge" title="TabPFN Live-Routing"`;
+    const actionsHtml = hasManualId
+      ? `<div class="row-inline">
+              <button type="button" class="btn ghost sm" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">Edit</button>
+              <button type="button" class="btn ghost sm" data-del-edge="${e.id}" title="${esc(t("del_title"))}">✕</button>
+            </div>`
+      : `<div class="row-inline"><span class="muted sm-text mono">TabPFN</span></div>`;
     if (dir === "out") {
       const dColor = (dstH && dstH.color) || "var(--muted)";
       const dName = e.target_name || (dstH && dstH.name) || e.target_id;
       return `
-          <div class="route-cluster-row is-clickable${isEditing ? " is-editing" : ""}" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">
+          <div ${rowAttrs}>
             <div class="row-inline" style="min-width:0;">
               <span class="arrow">→</span>
               <span class="ev-dot" style="background:${esc(dColor)}"></span>
               <strong>${esc(dName)}</strong>
-              <span class="chip ${edgeValenceChipClass(e.weight, tKind)}">${e.weight >= 0 ? "+" : ""}${fmtNum(e.weight)}</span>
+              <span class="chip ${edgeValenceChipClass(e.weight, tKind, isAiChip)}">${aiPrefix}${e.weight >= 0 ? "+" : ""}${fmtNum(e.weight)}</span>
+              ${priorHint}
             </div>
-            <div class="row-inline">
-              <button type="button" class="btn ghost sm" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">Edit</button>
-              <button type="button" class="btn ghost sm" data-del-edge="${e.id}" title="${esc(t("del_title"))}">✕</button>
-            </div>
+            ${actionsHtml}
           </div>`;
     }
     const srcH = habitById[e.source_id];
     const sColor = (srcH && srcH.color) || "var(--muted)";
     return `
-          <div class="route-cluster-row is-clickable${isEditing ? " is-editing" : ""}" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">
+          <div ${rowAttrs}>
             <div class="row-inline" style="min-width:0;">
               <span class="ev-dot" style="background:${esc(sColor)}"></span>
-              <strong>${esc(e.source_name)}</strong>
-              <span class="chip ${edgeValenceChipClass(e.weight, tKind)}">${e.weight >= 0 ? "+" : ""}${fmtNum(e.weight)}</span>
+              <strong>${esc(e.source_name || (srcH && srcH.name) || e.source_id)}</strong>
+              <span class="chip ${edgeValenceChipClass(e.weight, tKind, isAiChip)}">${aiPrefix}${e.weight >= 0 ? "+" : ""}${fmtNum(e.weight)}</span>
+              ${priorHint}
             </div>
-            <div class="row-inline">
-              <button type="button" class="btn ghost sm" data-edit-rollup="${e.id}" title="${esc(t("edit_edge_title"))}">Edit</button>
-              <button type="button" class="btn ghost sm" data-del-edge="${e.id}" title="${esc(t("del_title"))}">✕</button>
-            </div>
+            ${actionsHtml}
           </div>`;
   };
 
@@ -8373,7 +8394,9 @@ function bindEvents() {
           ]);
           state.todayData = todayRes;
           state.liquidByHabit = setupRes.liquid || {};
+          state.edges = setupRes.edges || state.edges;
           state.graphEdges = setupRes.active_graph_edges || setupRes.edges || state.edges;
+          renderRollupList();
           renderRoutingGraph(0.35);
         }
       } catch (err) {
