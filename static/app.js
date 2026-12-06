@@ -2264,19 +2264,7 @@ function renderLogEntryHtml(entry, dimsById, habitsById) {
 }
 
 function getPinnedLogHabitIds(selectedIds) {
-  const habitIds = new Set(selectedIds || []);
-  const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
-  const queue = [...habitIds];
-  while (queue.length) {
-    const cur = queue.shift();
-    for (const e of rollups) {
-      if (e.target_id === cur && e.source_id && !habitIds.has(e.source_id)) {
-        habitIds.add(e.source_id);
-        queue.push(e.source_id);
-      }
-    }
-  }
-  return { habitIds, feederCount: Math.max(0, habitIds.size - (selectedIds || []).length) };
+  return new Set(selectedIds || []);
 }
 
 function needsAutoLogHistory() {
@@ -2379,25 +2367,24 @@ function renderLogTimeline({ events, snapshots, state_dimensions, habits, single
     ...(snapshots || []).map((sn) => ({ kind: "snap", at: sn.occurred_at, day: String(sn.occurred_at || "").slice(0, 10), item: sn })),
   ].sort((a, b) => b.at.localeCompare(a.at));
 
-  const pinnedInfo = state.toggledFocus.length ? getPinnedLogHabitIds(state.toggledFocus) : null;
+  const pinnedIds = state.toggledFocus.length ? getPinnedLogHabitIds(state.toggledFocus) : null;
   const q = String(state.filterQuery || "").trim().toLowerCase();
-  const hasFilter = Boolean(pinnedInfo || q);
+  const hasFilter = Boolean(pinnedIds || q);
 
   const entryMatchesPinned = (entry) => {
-    if (!pinnedInfo) return true;
+    if (!pinnedIds) return true;
     if (entry.kind === "event") {
-      return pinnedInfo.habitIds.has(entry.item.habit_id);
+      return pinnedIds.has(entry.item.habit_id);
     }
     const sn = entry.item;
-    return Array.isArray(sn.causes) && sn.causes.some((cid) => pinnedInfo.habitIds.has(cid));
+    return Array.isArray(sn.causes) && sn.causes.some((cid) => pinnedIds.has(cid));
   };
   const entryMatchesQuery = (entry) => {
     if (!q) return true;
     if (entry.kind === "event") {
       const ev = entry.item;
       const h = habitsById[ev.habit_id] || {};
-      const routeNames = Array.isArray(h.routes_to) ? h.routes_to.map((r) => r.target_name || r.name || "").join(" ") : "";
-      const hay = `${h.name || ""} ${h.group_name || ""} ${h.unit || ""} ${ev.note || ""} ${routeNames}`.toLowerCase();
+      const hay = `${h.name || ""} ${h.group_name || ""} ${h.unit || ""} ${ev.note || ""}`.toLowerCase();
       return hay.includes(q);
     }
     const sn = entry.item;
@@ -2413,13 +2400,12 @@ function renderLogTimeline({ events, snapshots, state_dimensions, habits, single
   if (logChip) {
     if (hasFilter) {
       const parts = [];
-      if (pinnedInfo) {
+      if (pinnedIds) {
         const names = state.toggledFocus
           .map((id) => (habitsById[id] && habitsById[id].name) || id)
           .filter(Boolean);
         let pinTxt = names.slice(0, 2).join(", ");
         if (names.length > 2) pinTxt += ` +${names.length - 2}`;
-        if (pinnedInfo.feederCount > 0) pinTxt += ` (+${pinnedInfo.feederCount})`;
         parts.push(pinTxt);
       }
       if (q) parts.push(`„${state.filterQuery.trim().slice(0, 24)}“`);
