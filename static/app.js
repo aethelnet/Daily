@@ -188,6 +188,9 @@ const state = {
   analysisBoardPromise: null,
   logRange: null, // null = single day (state.day); or { start: "YYYY-MM-DD", end: "YYYY-MM-DD" }
   logRangeData: null,
+  autoLogKey: null, // "YYYY-MM-DD..YYYY-MM-DD" cached 30d history when pinning or searching
+  autoLogData: null,
+  autoLogSeq: 0,
   routeFilterQuery: "",
   openRouteClusters: new Set(),
   routeClustersAllOpen: null, // null = auto (open if <= 8 edges, else collapsed), true/false = explicit toggle
@@ -504,6 +507,8 @@ async function loadToday() {
       api("/api/tasks").catch(() => ({ tasks: [] })),
     ]);
     state.todayData = data;
+    state.autoLogKey = null;
+    state.autoLogData = null;
     state.habits = data.habits;
     state.edges = data.active_edges || meta.edges || [];
     state.tasks = (tkRes && tkRes.tasks) || [];
@@ -801,11 +806,12 @@ function renderHabitCardHtml(h, opts = {}) {
     : "";
 
   const relTag = opts.relBadge || "";
-  const caret = hasLinks
-    ? `<span class="toggle-caret" title="${esc(t("card_caret_title"))}">${isToggled ? "▾" : "▸"}</span>`
-    : "";
+  const caret =
+    hasLinks || isToggled
+      ? `<span class="toggle-caret" title="${esc(t("card_caret_title"))}">${isToggled ? "▾" : "▸"}</span>`
+      : "";
   const extraCls = [
-    hasLinks ? "is-clickable" : "",
+    "is-clickable",
     opts.asAnchor && isToggled ? "is-toggled" : "",
     isActive ? "is-active" : "",
     isMeasure ? "is-measure" : "",
@@ -1172,10 +1178,11 @@ function evaluateSelectionFit(habitId, selectedIds, byId) {
   return { posHits, negHits, netWeight, rels };
 }
 
-function isHabitDormantNow(h, selectedIds, connectedToSelected) {
+function isHabitDormantNow(h, selectedIds, connectedToSelected, affinityById = null) {
   if (h.active_since) return false;
   if (Number(h.direct || 0) !== 0 || Number(h.routed || 0) !== 0) return false;
   if (selectedIds.includes(h.id) || connectedToSelected.has(h.id)) return false;
+  if (affinityById && affinityById[h.id]) return false;
   if (Number(h.days_since_created ?? 0) < 7) return false;
   const tKeys = habitTargetKeys(h);
   if (tKeys.includes("day") || tKeys.includes("24h")) return false;
@@ -1198,9 +1205,10 @@ function isHabitCadenceDue(h) {
   return sinceLast / med >= 0.72;
 }
 
-function isHabitInFocusNow(h, _incomingTargets, selectedIds, connectedToSelected) {
+function isHabitInFocusNow(h, _incomingTargets, selectedIds, connectedToSelected, affinityById = null) {
   if (h.active_since) return true;
   if (selectedIds.includes(h.id) || connectedToSelected.has(h.id)) return true;
+  if (affinityById && affinityById[h.id]) return true;
   if (h.kind === "max" && (h.status === "warning" || h.status === "exceeded")) return true;
   const hasTarget = habitTargetKeys(h).length > 0;
   if (h.kind === "min" && hasTarget && h.status !== "met") return true;
@@ -1227,6 +1235,10 @@ function computeSmartScore(h, ctx) {
   const fit = ctx.fitById[h.id];
   if (fit && ctx.selectedIds.length) {
     score += fit.posHits * 220 - fit.negHits * 240 + fit.netWeight * 30;
+  }
+  const aff = ctx.affinityById && ctx.selectedIds.length ? ctx.affinityById[h.id] : null;
+  if (aff) {
+    score += 130 + Math.min(110, Math.round(Number(aff.score || 0) * 160));
   }
   const isLimitAlert = h.kind === "max" && (h.status === "warning" || h.status === "exceeded");
   if (h.kind === "max" && h.status === "exceeded") score += 180;
@@ -1328,6 +1340,29 @@ function renderToday(data) {
     fitById[h.id] = fit;
     if (fit.rels.length) connectedToSelected.add(h.id);
   }
+  // Empirical follow-up / co-occurrence affinities for pinned card(s) (lifts matching cards below explicit routing!)
+  const affinityById = {};
+  const affMap = data.affinities || {};
+  for (const anchorId of selectedIds) {
+    const anchorName = (byId[anchorId] && byId[anchorId].name) || anchorId;
+    for (const m of affMap[anchorId] || []) {
+      if (!m || !m.id || selectedIds.includes(m.id) || connectedToSelected.has(m.id) || !byId[m.id]) continue;
+      const prev = affinityById[m.id];
+      const sc = Number(m.score || 0);
+      if (!prev) {
+        affinityById[m.id] = { ...m, score: sc, anchorName, hits: 1 };
+      } else {
+        prev.score = Math.round((prev.score + sc) * 1000) / 1000;
+        prev.hits += 1;
+        if (m.kind === "after" && prev.kind !== "after") {
+          prev.kind = "after";
+          prev.count = m.count;
+          prev.rate = m.rate;
+          prev.anchorName = anchorName;
+        }
+      }
+    }
+  }
   const todayNeighborSet = new Set();
   for (const h of data.habits) {
     if (Number(h.direct || 0) > 0) {
@@ -1336,7 +1371,7 @@ function renderToday(data) {
       });
     }
   }
-  const smartCtx = { selectedIds, fitById, todayNeighborSet };
+  const smartCtx = { selectedIds, fitById, affinityById, todayNeighborSet };
   const isSmart = state.sortMode === "smart";
 
   if (isSmart) {
@@ -1360,7 +1395,13 @@ function renderToday(data) {
       ((h.kind === "min" && h.status === "met") || (h.kind === "measure" && (h.event_count || 0) > 0));
     const isSynergy = selectedIds.length >= 2 && fit.posHits >= 2 && fit.negHits === 0;
     let relBadge = extra.relBadge || "";
-    if (!relBadge && isSmart && isHabitCadenceDue(h)) {
+    const aff = selectedIds.length > 0 ? affinityById[h.id] : null;
+    if (!relBadge && isSmart && aff) {
+      const pct = Math.round(Number(aff.rate || 0) * 100);
+      const tipKey = aff.kind === "after" ? "affinity_after_tip" : "affinity_together_tip";
+      const lblKey = aff.kind === "after" ? "affinity_after" : "affinity_together";
+      relBadge = `<span class="chip neu-chip" title="${esc(t(tipKey, { n: aff.count, name: aff.anchorName, pct }))}">${esc(t(lblKey))}</span>`;
+    } else if (!relBadge && isSmart && isHabitCadenceDue(h)) {
       relBadge = `<span class="chip pos-chip">${esc(t("due_badge", { d: Math.round(Number(h.median_interval_days)) }))}</span>`;
     }
     return {
@@ -1461,7 +1502,8 @@ function renderToday(data) {
           })
         : `<div class="muted sm-text">${esc(t("no_connected"))}</div>`;
 
-      clustersBox.innerHTML = `
+      clustersBox.innerHTML = candidateIds.length
+        ? `
       <div class="focus-cluster">
         <div class="focus-anchors-row">${anchorsHtml}</div>
         <div class="focus-children">
@@ -1470,6 +1512,10 @@ function renderToday(data) {
           </div>
           <div class="focus-children-grid">${childrenHtml}</div>
         </div>
+      </div>`
+        : `
+      <div class="focus-cluster focus-cluster-solo">
+        <div class="focus-anchors-row">${anchorsHtml}</div>
       </div>`;
     } else if (selectedIds.length === 1) {
       const anchorId = selectedIds[0];
@@ -1525,10 +1571,15 @@ function renderToday(data) {
           ? sections.join("")
           : `<div class="muted sm-text">${esc(t("no_connected"))}</div>`;
 
-        clustersBox.innerHTML = `
+        clustersBox.innerHTML = sections.length
+          ? `
         <div class="focus-cluster">
           <div class="focus-anchor-wrap">${renderHabitCardHtml(anchor, { asAnchor: true })}</div>
           <div class="focus-children">${childrenBodyHtml}</div>
+        </div>`
+          : `
+        <div class="focus-cluster focus-cluster-solo">
+          <div class="focus-anchor-wrap">${renderHabitCardHtml(anchor, { asAnchor: true })}</div>
         </div>`;
       }
     } else {
@@ -1550,7 +1601,7 @@ function renderToday(data) {
       );
       activeRest = [];
       for (const h of rest) {
-        if (isHabitInFocusNow(h, incomingTargets, selectedIds, connectedToSelected)) activeRest.push(h);
+        if (isHabitInFocusNow(h, incomingTargets, selectedIds, connectedToSelected, affinityById)) activeRest.push(h);
         else dormantRest.push(h);
       }
       if (!activeRest.length && !shownInClusters.size && dormantRest.length) {
@@ -1560,7 +1611,7 @@ function renderToday(data) {
     } else if (isSmart && !q && state.filterKind === "all") {
       activeRest = [];
       for (const h of rest) {
-        if (isHabitDormantNow(h, selectedIds, connectedToSelected)) dormantRest.push(h);
+        if (isHabitDormantNow(h, selectedIds, connectedToSelected, affinityById)) dormantRest.push(h);
         else activeRest.push(h);
       }
       if (!activeRest.length && !shownInClusters.size && dormantRest.length) {
@@ -1601,25 +1652,8 @@ function renderToday(data) {
   // Habit-coupled one-off notes ("Offene Zettel")
   renderTasksPanel();
 
-  // Day log (events + Momentaufnahmen interleaved chronologically — respects active text search!)
-  if (!state.logRange) {
-    renderLogTimeline({
-      events: data.events || [],
-      snapshots: data.snapshots || [],
-      state_dimensions: data.state_dimensions || state.stateDims || [],
-      habits: data.habits || [],
-      singleDay: data.day,
-    });
-  } else if (state.logRangeData) {
-    renderLogTimeline({
-      events: state.logRangeData.events || [],
-      snapshots: state.logRangeData.snapshots || [],
-      state_dimensions: state.logRangeData.state_dimensions || state.stateDims || [],
-      habits: state.logRangeData.habits || data.habits || [],
-      rangeStart: state.logRangeData.start,
-      rangeEnd: state.logRangeData.end,
-    });
-  }
+  // Day log (events + Momentaufnahmen interleaved chronologically — auto-expands to 30d when pinning or searching!)
+  renderActiveLogTimeline(data);
 }
 
 function formatTaskDueBadge(dueIso) {
@@ -2229,7 +2263,98 @@ function renderLogEntryHtml(entry, dimsById, habitsById) {
   </div>`;
 }
 
-function renderLogTimeline({ events, snapshots, state_dimensions, habits, singleDay, rangeStart, rangeEnd }) {
+function getPinnedLogHabitIds(selectedIds) {
+  const habitIds = new Set(selectedIds || []);
+  const rollups = (state.edges || []).filter((e) => e.relation_type === "rollup");
+  const queue = [...habitIds];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const e of rollups) {
+      if (e.target_id === cur && e.source_id && !habitIds.has(e.source_id)) {
+        habitIds.add(e.source_id);
+        queue.push(e.source_id);
+      }
+    }
+  }
+  return { habitIds, feederCount: Math.max(0, habitIds.size - (selectedIds || []).length) };
+}
+
+function needsAutoLogHistory() {
+  return !state.logRange && (state.toggledFocus.length > 0 || String(state.filterQuery || "").trim().length > 0);
+}
+
+function getAutoLogWindow() {
+  const end = state.day;
+  const start = shiftDate(end, -29);
+  return { start, end, key: `${start}..${end}` };
+}
+
+async function ensureAutoLogHistory() {
+  if (!needsAutoLogHistory()) return;
+  const { start, end, key } = getAutoLogWindow();
+  if (state.autoLogKey === key && state.autoLogData) return;
+  const seq = ++state.autoLogSeq;
+  try {
+    const res = await api(`/api/log?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
+    if (seq !== state.autoLogSeq || !needsAutoLogHistory()) return;
+    const curWin = getAutoLogWindow();
+    if (curWin.key !== key) return;
+    state.autoLogKey = key;
+    state.autoLogData = res;
+    renderActiveLogTimeline();
+  } catch {}
+}
+
+function renderActiveLogTimeline(dayData = state.todayData) {
+  if (!dayData) return;
+  if (state.logRange && state.logRangeData) {
+    renderLogTimeline({
+      events: state.logRangeData.events || [],
+      snapshots: state.logRangeData.snapshots || [],
+      state_dimensions: state.logRangeData.state_dimensions || state.stateDims || [],
+      habits: state.logRangeData.habits || dayData.habits || [],
+      rangeStart: state.logRangeData.start,
+      rangeEnd: state.logRangeData.end,
+      isAutoRange: false,
+    });
+    return;
+  }
+  if (needsAutoLogHistory()) {
+    const { start, end, key } = getAutoLogWindow();
+    if (state.autoLogKey === key && state.autoLogData) {
+      renderLogTimeline({
+        events: state.autoLogData.events || [],
+        snapshots: state.autoLogData.snapshots || [],
+        state_dimensions: state.autoLogData.state_dimensions || state.stateDims || [],
+        habits: state.autoLogData.habits || dayData.habits || [],
+        rangeStart: state.autoLogData.start || start,
+        rangeEnd: state.autoLogData.end || end,
+        isAutoRange: true,
+      });
+      return;
+    }
+    renderLogTimeline({
+      events: dayData.events || [],
+      snapshots: dayData.snapshots || [],
+      state_dimensions: dayData.state_dimensions || state.stateDims || [],
+      habits: dayData.habits || [],
+      singleDay: dayData.day,
+      isAutoRange: true,
+    });
+    ensureAutoLogHistory();
+    return;
+  }
+  renderLogTimeline({
+    events: dayData.events || [],
+    snapshots: dayData.snapshots || [],
+    state_dimensions: dayData.state_dimensions || state.stateDims || [],
+    habits: dayData.habits || [],
+    singleDay: dayData.day,
+    isAutoRange: false,
+  });
+}
+
+function renderLogTimeline({ events, snapshots, state_dimensions, habits, singleDay, rangeStart, rangeEnd, isAutoRange = false }) {
   const dimsById = {};
   (state_dimensions || state.stateDims || []).forEach((d) => { dimsById[d.id] = d; });
   const habitsById = {};
@@ -2254,7 +2379,18 @@ function renderLogTimeline({ events, snapshots, state_dimensions, habits, single
     ...(snapshots || []).map((sn) => ({ kind: "snap", at: sn.occurred_at, day: String(sn.occurred_at || "").slice(0, 10), item: sn })),
   ].sort((a, b) => b.at.localeCompare(a.at));
 
+  const pinnedInfo = state.toggledFocus.length ? getPinnedLogHabitIds(state.toggledFocus) : null;
   const q = String(state.filterQuery || "").trim().toLowerCase();
+  const hasFilter = Boolean(pinnedInfo || q);
+
+  const entryMatchesPinned = (entry) => {
+    if (!pinnedInfo) return true;
+    if (entry.kind === "event") {
+      return pinnedInfo.habitIds.has(entry.item.habit_id);
+    }
+    const sn = entry.item;
+    return Array.isArray(sn.causes) && sn.causes.some((cid) => pinnedInfo.habitIds.has(cid));
+  };
   const entryMatchesQuery = (entry) => {
     if (!q) return true;
     if (entry.kind === "event") {
@@ -2265,17 +2401,31 @@ function renderLogTimeline({ events, snapshots, state_dimensions, habits, single
       return hay.includes(q);
     }
     const sn = entry.item;
-    const dimNames = Object.keys(sn.values || {}).map((did) => (dimsById[did] && dimsById[did].name) || "").join(" ");
+    const dimNames = Object.keys(sn.ratings || sn.values || {}).map((did) => (dimsById[did] && dimsById[did].name) || "").join(" ");
     const hay = `momentaufnahme snapshot ${sn.note || ""} ${dimNames}`.toLowerCase();
     return hay.includes(q);
   };
-  const timeline = q ? rawTimeline.filter(entryMatchesQuery) : rawTimeline;
+  const timeline = hasFilter
+    ? rawTimeline.filter((entry) => entryMatchesPinned(entry) && entryMatchesQuery(entry))
+    : rawTimeline;
 
   const logChip = $("#log-filter-chip");
   if (logChip) {
-    if (q) {
+    if (hasFilter) {
+      const parts = [];
+      if (pinnedInfo) {
+        const names = state.toggledFocus
+          .map((id) => (habitsById[id] && habitsById[id].name) || id)
+          .filter(Boolean);
+        let pinTxt = names.slice(0, 2).join(", ");
+        if (names.length > 2) pinTxt += ` +${names.length - 2}`;
+        if (pinnedInfo.feederCount > 0) pinTxt += ` (+${pinnedInfo.feederCount})`;
+        parts.push(pinTxt);
+      }
+      if (q) parts.push(`„${state.filterQuery.trim().slice(0, 24)}“`);
+      const rangeTag = isAutoRange ? ` · ${t("preset_30d")}` : "";
       logChip.classList.remove("hidden");
-      logChip.innerHTML = `${esc(t("log_filter_prefix"))}: „${esc(state.filterQuery.trim().slice(0, 24))}“ <button type="button" class="tk-chip-x" id="btn-clear-log-filter" title="${esc(t("tk_filter_clear"))}">×</button>`;
+      logChip.innerHTML = `${esc(t("log_filter_prefix"))}: ${esc(parts.join(" · ") + rangeTag)} <button type="button" class="tk-chip-x" id="btn-clear-log-filter" title="${esc(t("tk_filter_clear"))}">×</button>`;
     } else {
       logChip.classList.add("hidden");
       logChip.innerHTML = "";
@@ -2284,17 +2434,19 @@ function renderLogTimeline({ events, snapshots, state_dimensions, habits, single
 
   const isMulti = !!(rangeStart && rangeEnd && rangeStart !== rangeEnd);
   $("#log-count").textContent = isMulti
-    ? `(${timeline.length}${q ? `/${rawTimeline.length}` : ""} · ${fmtShortDay(rangeStart)}–${fmtShortDay(rangeEnd)})`
-    : `(${timeline.length}${q ? `/${rawTimeline.length}` : ""})`;
+    ? `(${timeline.length} · ${fmtShortDay(rangeStart)}–${fmtShortDay(rangeEnd)})`
+    : `(${timeline.length}${hasFilter ? `/${rawTimeline.length}` : ""})`;
 
   const resetBtn = $("#btn-log-reset");
   if (resetBtn) resetBtn.classList.toggle("hidden", !state.logRange);
   const toggleBtn = $("#btn-toggle-log-range");
   if (toggleBtn) toggleBtn.classList.toggle("active", !!state.logRange);
+  const moreBtn = $("#btn-log-load-more");
+  if (moreBtn) moreBtn.textContent = t(isAutoRange ? "btn_log_older_30" : "btn_log_older");
 
   const evList = $("#event-list");
   if (!timeline.length) {
-    evList.innerHTML = q
+    evList.innerHTML = hasFilter
       ? `<div class="muted sm-text">${esc(t("log_no_filter_match"))}</div>`
       : isMulti
       ? `<div class="muted sm-text">${esc(t("no_events_for_range", { start: rangeStart, end: rangeEnd }))}</div>`
@@ -2343,6 +2495,7 @@ async function loadLogRange(startIso, endIso) {
       habits: res.habits,
       rangeStart: res.start,
       rangeEnd: res.end,
+      isAutoRange: false,
     });
   } catch (err) {
     toast(t("err_prefix", { msg: err.message }));
@@ -2355,13 +2508,7 @@ function resetLogRange(reRender = true) {
   const bar = $("#log-range-bar");
   if (bar) bar.classList.add("hidden");
   if (reRender && state.todayData) {
-    renderLogTimeline({
-      events: state.todayData.events || [],
-      snapshots: state.todayData.snapshots || [],
-      state_dimensions: state.todayData.state_dimensions || state.stateDims || [],
-      habits: state.todayData.habits || [],
-      singleDay: state.todayData.day,
-    });
+    renderActiveLogTimeline(state.todayData);
   }
 }
 
@@ -5891,6 +6038,11 @@ function bindEvents() {
 
   // Multi-day log history & custom date-range jump
   $("#btn-log-load-more").addEventListener("click", () => {
+    if (!state.logRange && needsAutoLogHistory()) {
+      const { start, end } = getAutoLogWindow();
+      loadLogRange(shiftDate(start, -30), end);
+      return;
+    }
     const curStart = state.logRange ? state.logRange.start : state.day;
     const curEnd = state.logRange ? state.logRange.end : state.day;
     loadLogRange(shiftDate(curStart, -3), curEnd);
@@ -5902,7 +6054,11 @@ function bindEvents() {
     bar.classList.toggle("hidden", !willShow);
     if (willShow) {
       const endVal = state.logRange ? state.logRange.end : state.day;
-      const startVal = state.logRange ? state.logRange.start : shiftDate(endVal, -6);
+      const startVal = state.logRange
+        ? state.logRange.start
+        : needsAutoLogHistory()
+        ? shiftDate(endVal, -29)
+        : shiftDate(endVal, -6);
       $("#log-range-start").value = startVal;
       $("#log-range-end").value = endVal;
     }
@@ -6030,6 +6186,7 @@ function bindEvents() {
     const inp = $("#today-search");
     if (inp) inp.value = "";
     state.filterQuery = "";
+    state.toggledFocus = [];
     hideFilterAutocomplete("#today-search-ac");
     if (state.todayData) renderToday(state.todayData);
   });
@@ -6181,8 +6338,9 @@ function bindEvents() {
       }
       return;
     }
+    if (e.target.closest("button, a, input, select, form")) return;
     const card = e.target.closest(".habit-card[data-id]");
-    if (card && card.dataset.hasLinks === "1") {
+    if (card) {
       const id = card.dataset.id;
       const idx = state.toggledFocus.indexOf(id);
       if (idx >= 0) state.toggledFocus.splice(idx, 1);

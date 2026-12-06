@@ -453,6 +453,131 @@
     };
   }
 
+  function computeHabitAffinities(activeIds, liveEvents, targetDay, daysWindow = 60, maxPerHabit = 6) {
+    if (!activeIds || !activeIds.size || !liveEvents || !liveEvents.length) return {};
+    const startIso = shiftDayStr(targetDay, -(Math.max(1, daysWindow) - 1));
+    const observedDays = new Set();
+    const daysByH = {};
+    const eventCountByH = {};
+    const timesByH = {};
+    const dayTimesByH = {};
+    const dayTimeline = {};
+
+    for (const ev of liveEvents) {
+      const hid = ev.habit_id;
+      if (!activeIds.has(hid) || Number(ev.amount) <= 0) continue;
+      const rawTs = String(ev.occurred_at || "");
+      const ed = rawTs.slice(0, 10);
+      if (ed.length !== 10 || ed < startIso || ed > targetDay) continue;
+      observedDays.add(ed);
+      (daysByH[hid] ||= new Set()).add(ed);
+      eventCountByH[hid] = (eventCountByH[hid] || 0) + 1;
+      if (rawTs.length >= 16) {
+        const hh = parseInt(rawTs.slice(11, 13), 10);
+        const mm = parseInt(rawTs.slice(14, 16), 10);
+        if (Number.isFinite(hh) && Number.isFinite(mm)) {
+          const mins = hh * 60 + mm;
+          (timesByH[hid] ||= []).push(mins);
+          dayTimesByH[hid] ||= {};
+          (dayTimesByH[hid][ed] ||= []).push(mins);
+          (dayTimeline[ed] ||= []).push([mins, hid]);
+        }
+      }
+    }
+
+    const nDays = observedDays.size;
+    if (nDays < 4) return {};
+
+    const afterDays = {};
+    for (const [ed, items] of Object.entries(dayTimeline)) {
+      if (items.length < 2) continue;
+      items.sort((a, b) => a[0] - b[0]);
+      for (let i = 0; i < items.length; i++) {
+        const [tA, hA] = items[i];
+        for (let j = i + 1; j < items.length; j++) {
+          const [tB, hB] = items[j];
+          const dt = tB - tA;
+          if (dt > 180) break;
+          if (dt >= 1 && hB !== hA) {
+            afterDays[hA] ||= {};
+            (afterDays[hA][hB] ||= new Set()).add(ed);
+          }
+        }
+      }
+    }
+
+    const eligible = Array.from(activeIds).filter((hid) => (daysByH[hid] ? daysByH[hid].size : 0) >= 2);
+    const medTimeByH = {};
+    for (const hid of eligible) {
+      const tsList = (timesByH[hid] || []).slice().sort((a, b) => a - b);
+      medTimeByH[hid] = tsList.length ? tsList[Math.floor(tsList.length / 2)] : null;
+    }
+    const allObsArr = Array.from(observedDays);
+
+    const out = {};
+    for (const hA of eligible) {
+      const dA = daysByH[hA];
+      const nA = dA.size;
+      const nonADays = allObsArr.filter((ed) => !dA.has(ed));
+      const nWithoutA = nonADays.length;
+      const medTA = medTimeByH[hA];
+      const matches = [];
+      const afterMapA = afterDays[hA] || {};
+      for (const hB of eligible) {
+        if (hB === hA) continue;
+        const dB = daysByH[hB];
+        const nB = dB.size;
+        const seqCnt = afterMapA[hB] ? afterMapA[hB].size : 0;
+        const seqRate = seqCnt / nA;
+        const uni3h = Math.min(1.0, ((eventCountByH[hB] || 0) / nDays) * (3.0 / 12.0));
+        let baseAfter = uni3h;
+        if (nWithoutA >= 2 && medTA != null) {
+          const dtB = dayTimesByH[hB] || {};
+          let ctrlHits = 0;
+          for (const ed of nonADays) {
+            const arr = dtB[ed];
+            if (arr && arr.some((tb) => tb - medTA >= 1 && tb - medTA <= 180)) ctrlHits++;
+          }
+          baseAfter = Math.max(ctrlHits / nWithoutA, uni3h * 0.5);
+        }
+        const seqLift = seqRate - baseAfter;
+        if (seqCnt >= 2 && seqRate >= 0.35 && seqLift >= 0.25 && uni3h < 0.85) {
+          matches.push({
+            id: hB,
+            kind: "after",
+            score: Math.round(seqLift * (1 + 0.08 * Math.min(seqCnt, 6)) * 1000) / 1000,
+            count: seqCnt,
+            rate: Math.round(seqRate * 100) / 100,
+          });
+          continue;
+        }
+        if (nWithoutA >= 2) {
+          let bothCnt = 0;
+          dA.forEach((d) => { if (dB.has(d)) bothCnt++; });
+          if (bothCnt >= 2) {
+            const pWith = bothCnt / nA;
+            const pWithout = (nB - bothCnt) / nWithoutA;
+            const dayLift = pWith - pWithout;
+            if (pWith >= 0.45 && dayLift >= 0.25) {
+              matches.push({
+                id: hB,
+                kind: "together",
+                score: Math.round(dayLift * 0.85 * (1 + 0.05 * Math.min(bothCnt, 6)) * 1000) / 1000,
+                count: bothCnt,
+                rate: Math.round(pWith * 100) / 100,
+              });
+            }
+          }
+        }
+      }
+      if (matches.length) {
+        matches.sort((a, b) => b.score - a.score || b.count - a.count || a.id.localeCompare(b.id));
+        out[hA] = matches.slice(0, maxPerHabit);
+      }
+    }
+    return out;
+  }
+
   function computeToday(db, targetDay) {
     const day = targetDay || todayStr();
     const allHabits = [...db.habits].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
@@ -671,6 +796,7 @@
       day,
       routing_mode: db.settings.routing_mode || "observed",
       active_edges: edges.filter((e) => e.relation_type === "rollup" && activeIds.has(e.source_id) && activeIds.has(e.target_id)),
+      affinities: computeHabitAffinities(activeIds, liveEvents, day),
       habits: cards,
       events: dayEvents,
       snapshots: daySnaps,
