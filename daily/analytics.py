@@ -274,6 +274,133 @@ def evaluate_multi_goal(habit: dict[str, Any], eff_by_period: dict[str, float]) 
     }
 
 
+def compute_habit_affinities(
+    active_ids: set[str],
+    events: list[dict[str, Any]],
+    target_day: str,
+    days_window: int = 60,
+    max_per_habit: int = 6,
+) -> dict[str, list[dict[str, Any]]]:
+    """Compute honest lift-based follow-up ('after' within 3h) & same-day ('together') habit affinities."""
+    if not active_ids or not events:
+        return {}
+    end_d = date.fromisoformat(target_day)
+    start_iso = (end_d - timedelta(days=max(1, days_window) - 1)).isoformat()
+
+    observed_days: set[str] = set()
+    days_by_h: dict[str, set[str]] = defaultdict(set)
+    event_count_by_h: dict[str, int] = defaultdict(int)
+    times_by_h: dict[str, list[int]] = defaultdict(list)
+    day_times_by_h: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+    day_timeline: dict[str, list[tuple[int, str]]] = defaultdict(list)
+
+    for ev in events:
+        hid = ev.get("habit_id")
+        if hid not in active_ids or float(ev.get("amount") or 0.0) <= 0.0:
+            continue
+        raw_ts = str(ev.get("occurred_at") or "")
+        ed = raw_ts[:10]
+        if len(ed) != 10 or ed < start_iso or ed > target_day:
+            continue
+        observed_days.add(ed)
+        days_by_h[hid].add(ed)
+        event_count_by_h[hid] += 1
+        if len(raw_ts) >= 16:
+            try:
+                mins = int(raw_ts[11:13]) * 60 + int(raw_ts[14:16])
+                times_by_h[hid].append(mins)
+                day_times_by_h[hid][ed].append(mins)
+                day_timeline[ed].append((mins, hid))
+            except ValueError:
+                pass
+
+    n_days = len(observed_days)
+    if n_days < 4:
+        return {}
+
+    after_days: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    for ed, items in day_timeline.items():
+        if len(items) < 2:
+            continue
+        items.sort(key=lambda x: x[0])
+        m = len(items)
+        for i in range(m):
+            t_a, h_a = items[i]
+            for j in range(i + 1, m):
+                t_b, h_b = items[j]
+                dt = t_b - t_a
+                if dt > 180:
+                    break
+                if dt >= 1 and h_b != h_a:
+                    after_days[h_a][h_b].add(ed)
+
+    eligible = [hid for hid in active_ids if len(days_by_h.get(hid, ())) >= 2]
+    med_time_by_h: dict[str, int | None] = {}
+    for hid in eligible:
+        ts_list = sorted(times_by_h.get(hid, ()))
+        med_time_by_h[hid] = ts_list[len(ts_list) // 2] if ts_list else None
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    for h_a in eligible:
+        d_a = days_by_h[h_a]
+        n_a = len(d_a)
+        non_a_days = observed_days - d_a
+        n_without_a = len(non_a_days)
+        med_t_a = med_time_by_h.get(h_a)
+        matches: list[dict[str, Any]] = []
+        after_map_a = after_days.get(h_a, {})
+        for h_b in eligible:
+            if h_b == h_a:
+                continue
+            d_b = days_by_h[h_b]
+            n_b = len(d_b)
+            seq_cnt = len(after_map_a.get(h_b, ()))
+            seq_rate = seq_cnt / n_a
+            uni_3h = min(1.0, (event_count_by_h[h_b] / n_days) * (3.0 / 12.0))
+            if n_without_a >= 2 and med_t_a is not None:
+                dt_b = day_times_by_h.get(h_b, {})
+                ctrl_hits = sum(
+                    1
+                    for ed in non_a_days
+                    if any(1 <= (tb - med_t_a) <= 180 for tb in dt_b.get(ed, ()))
+                )
+                base_after = max(ctrl_hits / n_without_a, uni_3h * 0.5)
+            else:
+                base_after = uni_3h
+            seq_lift = seq_rate - base_after
+            if seq_cnt >= 2 and seq_rate >= 0.35 and seq_lift >= 0.25 and uni_3h < 0.85:
+                matches.append(
+                    {
+                        "id": h_b,
+                        "kind": "after",
+                        "score": round(seq_lift * (1.0 + 0.08 * min(seq_cnt, 6)), 3),
+                        "count": seq_cnt,
+                        "rate": round(seq_rate, 2),
+                    }
+                )
+                continue
+            if n_without_a >= 2:
+                both_cnt = len(d_a & d_b)
+                if both_cnt >= 2:
+                    p_with = both_cnt / n_a
+                    p_without = (n_b - both_cnt) / n_without_a
+                    day_lift = p_with - p_without
+                    if p_with >= 0.45 and day_lift >= 0.25:
+                        matches.append(
+                            {
+                                "id": h_b,
+                                "kind": "together",
+                                "score": round(day_lift * 0.85 * (1.0 + 0.05 * min(both_cnt, 6)), 3),
+                                "count": both_cnt,
+                                "rate": round(p_with, 2),
+                            }
+                        )
+        if matches:
+            matches.sort(key=lambda x: (-x["score"], -x["count"], x["id"]))
+            out[h_a] = matches[:max_per_habit]
+    return out
+
+
 def compute_day_summary(
     day: str | None = None,
     db_path: Path = DEFAULT_DB_PATH,
@@ -493,6 +620,7 @@ def compute_day_summary(
         "day": target_day,
         "routing_mode": routing_mode,
         "active_edges": [e for e in edges if e["relation_type"] == "rollup" and e["source_id"] in active_ids and e["target_id"] in active_ids],
+        "affinities": compute_habit_affinities(active_ids, all_hist_events, target_day),
         "habits": cards,
         "events": day_events,
         "snapshots": list_snapshots(day=target_day, db_path=db_path),

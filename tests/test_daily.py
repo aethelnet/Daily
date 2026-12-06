@@ -1741,6 +1741,44 @@ class TestDailyCore(unittest.TestCase):
         self.assertEqual(cleared["targets"], {})
         self.assertIsNone(cleared["target"])
 
+    def test_empirical_habit_affinities_followup_together_and_no_daily_spam(self) -> None:
+        app = create_app(db_path=self.db, enable_nudge_loop=False)
+        client = TestClient(app)
+
+        tee = client.post("/api/habits", json={"name": "Tee", "kind": "neutral"}).json()
+        walk = client.post("/api/habits", json={"name": "Spaziergang", "kind": "neutral"}).json()
+        water = client.post("/api/habits", json={"name": "Wasser", "kind": "neutral"}).json()
+        cook = client.post("/api/habits", json={"name": "Kochen", "kind": "neutral"}).json()
+        dishes = client.post("/api/habits", json={"name": "Abspülen", "kind": "neutral"}).json()
+
+        # 12 observed days (2026-11-25 .. 2026-12-06):
+        # - Wasser happens 5x EVERY day (universal baseline -> must NOT spam affinities!)
+        # - Tee on 5 days; Spaziergang follows 45 min after Tee on 4 of those 5 days -> strong 'after' affinity!
+        # - Kochen & Abspülen happen together on 4 days (6 hours apart, no 3h follow-up) -> strong 'together' affinity!
+        base_d = date(2026, 11, 25)
+        for i in range(12):
+            d_iso = (base_d + timedelta(days=i)).isoformat()
+            for hr in (8, 11, 14, 17, 20):
+                client.post("/api/events", json={"habit_id": water["id"], "amount": 1, "occurred_at": f"{d_iso}T{hr:02d}:00:00"})
+            if i in (0, 2, 4, 6, 8):
+                client.post("/api/events", json={"habit_id": tee["id"], "amount": 1, "occurred_at": f"{d_iso}T15:00:00"})
+                if i != 8:
+                    client.post("/api/events", json={"habit_id": walk["id"], "amount": 1, "occurred_at": f"{d_iso}T15:45:00"})
+            if i in (1, 3, 5, 7):
+                client.post("/api/events", json={"habit_id": cook["id"], "amount": 1, "occurred_at": f"{d_iso}T12:00:00"})
+                client.post("/api/events", json={"habit_id": dishes["id"], "amount": 1, "occurred_at": f"{d_iso}T19:00:00"})
+
+        summary = compute_day_summary(day="2026-12-06", db_path=self.db, now_dt=datetime(2026, 12, 6, 18, 0, 0))
+        aff = summary["affinities"]
+
+        tee_matches = aff.get(tee["id"], [])
+        self.assertTrue(any(m["id"] == walk["id"] and m["kind"] == "after" for m in tee_matches))
+        self.assertFalse(any(m["id"] == water["id"] for m in tee_matches))
+
+        cook_matches = aff.get(cook["id"], [])
+        self.assertTrue(any(m["id"] == dishes["id"] and m["kind"] == "together" for m in cook_matches))
+        self.assertFalse(any(m["id"] == water["id"] for m in cook_matches))
+
 
 if __name__ == "__main__":
     unittest.main()
