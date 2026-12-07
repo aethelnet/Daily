@@ -1629,59 +1629,82 @@ def compute_ai_routing_edges(
     result_edges: list[dict[str, Any]] = []
     used_pairs: set[tuple[str, str]] = set()
 
-    # 1. Start from user's manual routing edges (priming prior) and refine with TabPFN when real evidence exists
+    # 1. Preserve user's manual routing edges ("Zählt zu" / definitional accounting rules) intact!
+    # TabPFN must NEVER crush definitional part-whole rules (e.g. Duschen -> Hygiene, Coding -> Upgrade)
+    # just because the user does not double-tap the summary card after logging the action.
     for pair, edge in manual_by_pair.items():
         used_pairs.add(pair)
         prior_w = float(edge["weight"])
-        if pair in learned_effects:
-            ai_w, matched_win = learned_effects[pair]
-            blended_w = round((1.0 - blend_alpha) * prior_w + blend_alpha * ai_w, 2)
-            shifted = abs(blended_w - prior_w) >= 0.1
-            result_edges.append(
-                {
-                    **edge,
-                    "weight": blended_w,
-                    "is_ai": shifted,
-                    "prior_weight": prior_w,
-                    "ai_window": matched_win,
-                }
-            )
-        else:
-            result_edges.append(edge)
+        result_edges.append(
+            {
+                **edge,
+                "weight": prior_w,
+                "is_ai": False,
+                "prior_weight": prior_w,
+            }
+        )
 
-    # 2. Add strong newly discovered TabPFN impacts (not already primed manually)
-    # Cap at top 6 strongest discovered links so Heute cards stay clean and legible
+    # 2. Add strong empirically discovered TabPFN impacts between directly logged habits
+    # Cap at top 8 strongest discovered links (max 2 per source habit) so cards & graph stay legible
     new_pairs = [
         (pair, vals)
         for pair, vals in learned_effects.items()
         if pair not in used_pairs and abs(vals[0]) >= 0.35
     ]
     new_pairs.sort(key=lambda kv: abs(kv[1][0]), reverse=True)
-    for (src_id, dst_id), (ai_w, matched_win) in new_pairs[:6]:
+    per_src_cnt: dict[str, int] = defaultdict(int)
+    ai_only_patterns: list[dict[str, Any]] = []
+    for (src_id, dst_id), (ai_w, matched_win) in new_pairs:
+        if len(ai_only_patterns) >= 8:
+            break
+        if per_src_cnt[src_id] >= 2:
+            continue
         # Avoid trivial symmetric echo if stronger reverse already added
         if (dst_id, src_id) in used_pairs:
             continue
         used_pairs.add((src_id, dst_id))
-        result_edges.append(
-            {
-                "id": None,
-                "source_id": src_id,
-                "target_id": dst_id,
-                "source_name": habits_by_id[src_id]["name"],
-                "target_name": habits_by_id[dst_id]["name"],
-                "relation_type": "rollup",
-                "weight": round(ai_w, 2),
-                "context_window": matched_win,
-                "is_ai": True,
-                "prior_weight": None,
-                "ai_window": matched_win,
-            }
-        )
+        per_src_cnt[src_id] += 1
+        pat_edge = {
+            "id": None,
+            "source_id": src_id,
+            "target_id": dst_id,
+            "source_name": habits_by_id[src_id]["name"],
+            "target_name": habits_by_id[dst_id]["name"],
+            "relation_type": "rollup",
+            "weight": round(ai_w, 2),
+            "context_window": matched_win,
+            "is_ai": True,
+            "prior_weight": None,
+            "ai_window": matched_win,
+        }
+        result_edges.append(pat_edge)
+        ai_only_patterns.append({**pat_edge, "relation_type": "pattern", "delta": round(ai_w, 2)})
 
     if len(_ANALYSIS_CACHE) > 24:
         _ANALYSIS_CACHE.clear()
-    _ANALYSIS_CACHE[cache_key] = {"edges": result_edges}
+    _ANALYSIS_CACHE[cache_key] = {"edges": result_edges, "patterns": ai_only_patterns}
     return result_edges
+
+
+def compute_ai_patterns(
+    habits: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    all_events: list[dict[str, Any]],
+    day_events: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return ONLY empirically discovered TabPFN 'leads-to' patterns (never alters manual Zählt-zu counters)."""
+    all_edges = compute_ai_routing_edges(habits, edges, all_events, day_events)
+    out: list[dict[str, Any]] = []
+    for e in all_edges:
+        if e.get("is_ai"):
+            out.append(
+                {
+                    **e,
+                    "relation_type": "pattern",
+                    "delta": round(float(e.get("weight") or 0.0), 2),
+                }
+            )
+    return out
 
 
 def predict_contextual_nudges(

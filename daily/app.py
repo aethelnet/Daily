@@ -72,7 +72,14 @@ from .e2ee import (
     save_e2ee_config,
     sync_e2ee_vault,
 )
-from .ml import DEFAULT_TABPFN_THRESHOLD, compute_ai_insights, compute_ai_routing_edges, invalidate_ml_caches, predict_contextual_nudges
+from .ml import (
+    DEFAULT_TABPFN_THRESHOLD,
+    compute_ai_insights,
+    compute_ai_patterns,
+    get_ml_engine_info,
+    invalidate_ml_caches,
+    predict_contextual_nudges,
+)
 from .nudges import NudgeScheduler, send_desktop_notification
 from .sync import apply_sync_batch, get_pairing_info, get_sync_token
 
@@ -348,22 +355,26 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
         day: str | None = Query(default=None),
         mode: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        settings = get_settings(db_path=resolved_db)
-        active_mode = mode if mode in {"observed", "tabpfn"} else settings.get("routing_mode", "observed")
-        if active_mode == "tabpfn":
-            target_day = day or datetime.now().date().isoformat()
-            habits = list_habits(include_archived=False, db_path=resolved_db)
-            edges = list_edges(db_path=resolved_db)
-            all_events = list_events(days_back=60, db_path=resolved_db)
-            day_events = list_events(day=target_day, db_path=resolved_db)
-            ai_edges = compute_ai_routing_edges(habits, edges, all_events, day_events)
-            return compute_day_summary(
-                day=target_day,
-                db_path=resolved_db,
-                override_edges=ai_edges,
-                routing_mode="tabpfn",
-            )
+        # Live-Routing on Heute strictly uses manual 'Zählt zu' accounting rules (never TabPFN phantom counts).
+        # Empirically discovered TabPFN 'führt oft zu' patterns are served separately via GET /api/patterns.
         return compute_day_summary(day=day, db_path=resolved_db, routing_mode="observed")
+
+    @app.get("/api/patterns")
+    def api_patterns(day: str | None = Query(default=None)) -> dict[str, Any]:
+        """Return empirical TabPFN 'leads-to' patterns for quiet card hints & dotted graph edges."""
+        target_day = day or datetime.now().date().isoformat()
+        habits = list_habits(include_archived=False, db_path=resolved_db)
+        edges = list_edges(db_path=resolved_db)
+        all_events = list_events(days_back=60, db_path=resolved_db)
+        day_events = list_events(day=target_day, db_path=resolved_db)
+        info = get_ml_engine_info()
+        patterns = compute_ai_patterns(habits, edges, all_events, day_events)
+        return {
+            "day": target_day,
+            "engine": info.get("engine", "none"),
+            "engine_label": info.get("engine_label", "TabPFN"),
+            "patterns": patterns,
+        }
 
     @app.get("/api/log")
     def api_log_range(
@@ -465,19 +476,12 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
         edges_list = list_edges(db_path=resolved_db)
         events_list = list_events(db_path=resolved_db)
         settings = get_settings(db_path=resolved_db)
-        routing_mode = settings.get("routing_mode", "observed")
-        effective_edges = edges_list
-        if routing_mode == "tabpfn":
-            active_habits = [h for h in habits_list if not h.get("archived")]
-            events_60d = list_events(days_back=60, db_path=resolved_db)
-            today_events = list_events(day=date.today().isoformat(), db_path=resolved_db)
-            effective_edges = compute_ai_routing_edges(active_habits, edges_list, events_60d, today_events)
         return {
             "habits": habits_list,
             "edges": edges_list,
-            "active_graph_edges": effective_edges,
-            "routing_mode": routing_mode,
-            "liquid": _compute_liquid_habit_masses(habits_list, effective_edges, events_list),
+            "active_graph_edges": edges_list,
+            "routing_mode": "observed",
+            "liquid": _compute_liquid_habit_masses(habits_list, edges_list, events_list),
             "settings": settings,
             "tags": compute_note_tag_stats(
                 events_list,

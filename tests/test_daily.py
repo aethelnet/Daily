@@ -263,27 +263,26 @@ class TestDailyCore(unittest.TestCase):
         self.assertGreaterEqual(len(ai["calibration"]), 3)
         self.assertIsNotNone(ai["overall_mae"])
 
-        # Switch to KI mode on /api/today: log afternoon Kaffee today -> TabPFN should dynamically route + to Malen!
-        # Verify routing_mode is cleanly decoupled from nudge_mode (nudge_mode stays 'tabpfn' while routing_mode defaults to 'observed')
+        # Decoupled accounting vs. patterns: /api/today MUST stay pure manual Zählt-zu (never phantom AI counts),
+        # while /api/patterns surfaces the empirical TabPFN 'leads-to' pattern Kaffee -> Malen separately!
         log_event(kaffee["id"], 1.0, f"{today_iso}T15:00:00", db_path=self.db)
-        default_today = client.get(f"/api/today?day={today_iso}").json()
-        self.assertEqual(default_today["routing_mode"], "observed")
-        client.patch("/api/settings", json={"routing_mode": "tabpfn"})
-        self.assertEqual(client.get(f"/api/today?day={today_iso}").json()["routing_mode"], "tabpfn")
-        self.assertEqual(client.get("/api/settings").json()["nudge_mode"], "tabpfn")
-        client.patch("/api/settings", json={"routing_mode": "observed"})
+        today_res = client.get(f"/api/today?day={today_iso}").json()
+        self.assertEqual(today_res["routing_mode"], "observed")
         self.assertEqual(client.get("/api/settings").json()["nudge_mode"], "tabpfn")
 
-        manual_today = client.get(f"/api/today?day={today_iso}&mode=observed").json()
-        ai_today = client.get(f"/api/today?day={today_iso}&mode=tabpfn").json()
-        self.assertEqual(manual_today["routing_mode"], "observed")
-        self.assertEqual(ai_today["routing_mode"], "tabpfn")
+        malen_today = next(h for h in today_res["habits"] if h["id"] == malen["id"])
+        self.assertEqual(malen_today["routed"], 0.0)
+        self.assertFalse(any(c.get("is_ai") for c in malen_today["contributors"]))
 
-        malen_manual = next(h for h in manual_today["habits"] if h["id"] == malen["id"])
-        malen_ai = next(h for h in ai_today["habits"] if h["id"] == malen["id"])
-        self.assertEqual(malen_manual["routed"], 0.0)
-        self.assertGreater(malen_ai["routed"], 0.5)
-        self.assertTrue(any(c["from_id"] == kaffee["id"] and c["is_ai"] for c in malen_ai["contributors"]))
+        pats_res = client.get(f"/api/patterns?day={today_iso}").json()
+        km_pat = next(
+            (p for p in pats_res.get("patterns", []) if p["source_id"] == kaffee["id"] and p["target_id"] == malen["id"]),
+            None,
+        )
+        self.assertIsNotNone(km_pat)
+        self.assertEqual(km_pat["relation_type"], "pattern")
+        self.assertTrue(bool(km_pat["is_ai"]))
+        self.assertGreater(float(km_pat["delta"]), 0.5)
 
     def test_day1_forecast_and_habit_reorder(self) -> None:
         app = create_app(db_path=self.db, enable_nudge_loop=False)
@@ -1778,6 +1777,50 @@ class TestDailyCore(unittest.TestCase):
         cook_matches = aff.get(cook["id"], [])
         self.assertTrue(any(m["id"] == dishes["id"] and m["kind"] == "together" for m in cook_matches))
         self.assertFalse(any(m["id"] == water["id"] for m in cook_matches))
+
+    def test_ai_routing_preserves_definitional_rollups(self) -> None:
+        from daily.ml import compute_ai_routing_edges
+        from daily.db import list_habits, list_edges, list_events
+
+        app = create_app(db_path=self.db, enable_nudge_loop=False)
+        client = TestClient(app)
+
+        hygiene = client.post("/api/habits", json={"name": "Hygiene", "kind": "min", "target": 2, "group_name": "Körper"}).json()
+        duschen = client.post("/api/habits", json={"name": "Duschen", "kind": "min", "group_name": "Körper"}).json()
+        tee = client.post("/api/habits", json={"name": "Tee", "kind": "neutral"}).json()
+        coding = client.post("/api/habits", json={"name": "Coding", "kind": "neutral"}).json()
+
+        # Manual definitional rollup: Duschen +1 -> Hygiene
+        client.post("/api/edges", json={
+            "source_id": duschen["id"],
+            "target_id": hygiene["id"],
+            "relation_type": "rollup",
+            "weight": 1.0,
+            "context_window": "any",
+        })
+
+        base_d = date(2026, 11, 15)
+        for i in range(10):
+            d_iso = (base_d + timedelta(days=i)).isoformat()
+            # On 5 days user logs Duschen (never double-taps Hygiene!)
+            if i % 2 == 0:
+                client.post("/api/events", json={"habit_id": duschen["id"], "amount": 1, "occurred_at": f"{d_iso}T09:00:00"})
+                client.post("/api/events", json={"habit_id": tee["id"], "amount": 1, "occurred_at": f"{d_iso}T10:00:00"})
+                client.post("/api/events", json={"habit_id": coding["id"], "amount": 2, "occurred_at": f"{d_iso}T11:00:00"})
+            # On 2 non-Duschen days user directly taps Hygiene once (making std(y_direct) > 0.05!)
+            if i in (1, 3):
+                client.post("/api/events", json={"habit_id": hygiene["id"], "amount": 1, "occurred_at": f"{d_iso}T18:00:00"})
+
+        habits = list_habits(include_archived=False, db_path=self.db)
+        edges = list_edges(db_path=self.db)
+        all_ev = list_events(days_back=60, db_path=self.db)
+        ai_edges = compute_ai_routing_edges(habits, edges, all_ev, [])
+
+        # Definitional rollup Duschen -> Hygiene MUST remain 1.0 (not crushed to ~0 by TabPFN!)
+        dh = next((e for e in ai_edges if e["source_id"] == duschen["id"] and e["target_id"] == hygiene["id"]), None)
+        self.assertIsNotNone(dh)
+        self.assertAlmostEqual(float(dh["weight"]), 1.0, places=2)
+        self.assertFalse(bool(dh.get("is_ai")))
 
 
 if __name__ == "__main__":
