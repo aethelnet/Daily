@@ -471,9 +471,11 @@ def compute_day_summary(
     )
     if has_non_daily:
         d_obj = target_d_obj
-        # Honest rolling 24h / 7-day / 30-day windows (zero midnight or Monday reset loopholes!)
+        # Honest rolling 24h / 7-day (168h) / 30-day (720h) windows (zero midnight or Monday reset loopholes!)
         is_today = target_day == now_ref.date().isoformat()
         h24_start = (now_ref - timedelta(hours=24)).isoformat(timespec="seconds") if is_today else None
+        week_start_ts = (now_ref - timedelta(days=7)).isoformat(timespec="seconds") if is_today else None
+        month_start_ts = (now_ref - timedelta(days=30)).isoformat(timespec="seconds") if is_today else None
         week_start = (d_obj - timedelta(days=6)).isoformat()
         week_end = d_obj.isoformat()
         month_start = (d_obj - timedelta(days=29)).isoformat()
@@ -496,10 +498,14 @@ def compute_day_summary(
             if h24_start is not None and ts19 >= h24_start and ed <= target_day:
                 h24_direct[eh] += amt
                 h24_counts[eh] += 1
-            if week_start <= ed <= week_end:
+            if (week_start_ts is not None and ts19 >= week_start_ts and ed <= target_day) or (
+                week_start_ts is None and week_start <= ed <= week_end
+            ):
                 week_direct[eh] += amt
                 week_counts[eh] += 1
-            if month_start <= ed <= month_end:
+            if (month_start_ts is not None and ts19 >= month_start_ts and ed <= target_day) or (
+                month_start_ts is None and month_start <= ed <= month_end
+            ):
                 month_direct[eh] += amt
                 month_counts[eh] += 1
         for hid in habits_by_id:

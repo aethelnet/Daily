@@ -1661,6 +1661,30 @@ button.chip-jump:active {
   font-weight: 500;
   opacity: 0.72;
 }
+.log-horizon-marker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 4px;
+  user-select: none;
+}
+.log-horizon-marker::before,
+.log-horizon-marker::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.log-horizon-pill {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
 .log-footer {
   display: flex;
   align-items: center;

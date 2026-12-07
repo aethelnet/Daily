@@ -1822,6 +1822,29 @@ class TestDailyCore(unittest.TestCase):
         self.assertAlmostEqual(float(dh["weight"]), 1.0, places=2)
         self.assertFalse(bool(dh.get("is_ai")))
 
+    def test_rolling_7d_and_30d_hour_exact_today(self) -> None:
+        app = create_app(db_path=self.db, enable_nudge_loop=False)
+        client = TestClient(app)
+
+        w_h = client.post("/api/habits", json={"name": "W-Limit", "kind": "max", "target": 5, "target_period": "week"}).json()
+        m_h = client.post("/api/habits", json={"name": "M-Limit", "kind": "max", "target": 10, "target_period": "month"}).json()
+
+        # Exact cutoff at 2026-12-07T16:00:00 -> 7d = 2026-11-30T16:00:00, 30d = 2026-11-07T16:00:00
+        client.post("/api/events", json={"habit_id": w_h["id"], "amount": 2, "occurred_at": "2026-11-30T15:30:00"})
+        client.post("/api/events", json={"habit_id": w_h["id"], "amount": 1, "occurred_at": "2026-11-30T16:30:00"})
+        client.post("/api/events", json={"habit_id": w_h["id"], "amount": 1, "occurred_at": "2026-12-07T10:00:00"})
+
+        client.post("/api/events", json={"habit_id": m_h["id"], "amount": 4, "occurred_at": "2026-11-07T15:30:00"})
+        client.post("/api/events", json={"habit_id": m_h["id"], "amount": 3, "occurred_at": "2026-11-07T16:30:00"})
+
+        s_now = compute_day_summary(day="2026-12-07", db_path=self.db, now_dt=datetime(2026, 12, 7, 16, 0, 0))
+        cw = next(h for h in s_now["habits"] if h["id"] == w_h["id"])
+        cm = next(h for h in s_now["habits"] if h["id"] == m_h["id"])
+        # Nov 30 15:30 rolled out; only Nov 30 16:30 (+1) + Dec 7 10:00 (+1) = 2.0 remain!
+        self.assertEqual(cw["period_effective"], 2.0)
+        # Nov 7 15:30 rolled out; only Nov 7 16:30 (+3) remains!
+        self.assertEqual(cm["period_effective"], 3.0)
+
 
 if __name__ == "__main__":
     unittest.main()
