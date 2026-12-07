@@ -130,7 +130,7 @@
 
     function rebuildGraph(reheat = 0.65) {
       theme = getThemeColors();
-      const allowedTypes = showHyps ? new Set(["rollup", "hypothesis"]) : new Set(["rollup"]);
+      const allowedTypes = showHyps ? new Set(["rollup", "hypothesis", "pattern"]) : new Set(["rollup"]);
       const activeIds = new Set(rawHabits.map((h) => h.id));
 
       const filteredEdges = rawEdges.filter(
@@ -287,7 +287,7 @@
         const dist = Math.sqrt(dx * dx + dy * dy) || 1;
         const strength = clamp(Math.abs(e.weight), 0.15, 1.5);
         const rest = springLenBase - Math.min(20, strength * 12);
-        const k = (e.type === "hypothesis" ? 0.018 : 0.034) * alpha;
+        const k = (e.type === "hypothesis" || e.type === "pattern" ? 0.018 : 0.034) * alpha;
         const f = (dist - rest) * k;
         const fx = (dx / dist) * f;
         const fy = (dy / dist) * f;
@@ -450,8 +450,8 @@
       for (const e of edges) {
         const isFocusEdge = !focusId || e.source.id === focusId || e.target.id === focusId;
         const g = edgeCurveGeom(e);
-        const isHyp = e.type === "hypothesis";
-        const isOpenHyp = isHyp && Math.abs(e.weight) < 1e-6;
+        const isHyp = e.type === "hypothesis" || e.type === "pattern";
+        const isOpenHyp = e.type === "hypothesis" && Math.abs(e.weight) < 1e-6;
         const targetKind = (e.target && e.target.kind) || "neutral";
         const valenceCol = isOpenHyp
           ? theme.muted
@@ -498,8 +498,8 @@
           ctx.arc(pt.x, pt.y, 2.7 / Math.sqrt(camZoom), 0, Math.PI * 2);
           ctx.fill();
 
-          // Crisp weight label pill on focused edges (? prefix for hypotheses, KI for TabPFN edges)
-          const pfx = isHyp ? "? " : e.isAi ? "KI " : "";
+          // Crisp weight label pill on focused edges (? prefix for hypotheses, ~ for TabPFN patterns)
+          const pfx = e.type === "pattern" ? "~ " : e.type === "hypothesis" ? "? " : "";
           const wLbl = isOpenHyp ? "? ~" : `${pfx}${e.weight >= 0 ? "+" : ""}${fmtW(e.weight)}`;
           ctx.font = `600 ${Math.round(10 / Math.sqrt(camZoom))}px ui-monospace, SFMono-Regular, monospace`;
           const tw = ctx.measureText(wLbl).width;

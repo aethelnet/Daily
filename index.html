@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=116" />
+  <link rel="stylesheet" href="/static/style.css?v=120" />
 </head>
 <body>
   <header class="topbar">
@@ -209,7 +209,7 @@
         <div class="graph-body">
           <div class="graph-toolbar">
             <div class="row-inline" style="gap:6px;flex-wrap:wrap;">
-              <button type="button" class="pill" id="btn-graph-hyps" data-i18n="graph_toggle_hyps">+ Annahmen</button>
+              <button type="button" class="pill" id="btn-graph-hyps" data-i18n="graph_toggle_hyps">+ Annahmen &amp; Muster</button>
               <button type="button" class="pill" id="btn-graph-linked" data-i18n="graph_only_linked">Nur verbundene</button>
             </div>
             <div class="row-inline" style="gap:4px;">
@@ -376,13 +376,9 @@
           <div class="panel">
             <div class="panel-head">
               <h3 data-i18n-html="routing_title_html">Live-Routing (<span class="pos">+</span> / <span class="neg">−</span>)</h3>
-              <div class="mode-switch" id="routing-mode-switch" role="group" data-i18n-title="routing_mode_title" title="Steuert nur die Live-Gewichte auf dem Heute-Tab (Benachrichtigungen bleiben unberührt)">
-                <button type="button" class="mode-btn active" data-routing-mode="observed" data-i18n="routing_mode_manual">Eigene Regeln</button>
-                <button type="button" class="mode-btn" data-routing-mode="tabpfn" data-i18n="routing_mode_ai">Adaptiv (TabPFN)</button>
-              </div>
             </div>
             <p class="muted sm-text" data-i18n-html="routing_desc_html">
-              Alles kann frei auf alles andere routen: z. B. <code>Bild gemalt +1 → Kreativ</code> oder <code>Kaffee −1 → Schlaf</code>.
+              Feste Buchhaltung („gehört zu“): z. B. <code>Duschen +1 → Hygiene</code> oder <code>Kiffen −0,5 → Gesundheit</code>. TabPFN-Muster buchen nichts um, sondern erscheinen separat als Hinweise.
             </p>
             <form id="rollup-form" class="edge-form">
               <input type="hidden" id="rf-edit-id" />
@@ -968,11 +964,11 @@
   </nav>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/i18n.js?v=116"></script>
-  <script src="/static/qr.js?v=116"></script>
-  <script src="/static/local-engine.js?v=116"></script>
-  <script src="/static/e2ee-sync.js?v=116"></script>
-  <script src="/static/graph-view.js?v=116"></script>
-  <script src="/static/app.js?v=116"></script>
+  <script src="/static/i18n.js?v=120"></script>
+  <script src="/static/qr.js?v=120"></script>
+  <script src="/static/local-engine.js?v=120"></script>
+  <script src="/static/e2ee-sync.js?v=120"></script>
+  <script src="/static/graph-view.js?v=120"></script>
+  <script src="/static/app.js?v=120"></script>
 </body>
 </html>

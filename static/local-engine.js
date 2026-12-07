@@ -794,13 +794,64 @@
 
     return {
       day,
-      routing_mode: db.settings.routing_mode || "observed",
+      routing_mode: "observed",
       active_edges: edges.filter((e) => e.relation_type === "rollup" && activeIds.has(e.source_id) && activeIds.has(e.target_id)),
       affinities: computeHabitAffinities(activeIds, liveEvents, day),
       habits: cards,
       events: dayEvents,
       snapshots: daySnaps,
       state_dimensions: db.state_dimensions.filter((d) => !d.archived),
+    };
+  }
+
+  function computeLocalPatterns(db, dayStr) {
+    const day = (dayStr || todayStr()).slice(0, 10);
+    const activeHabits = db.habits.filter((h) => !h.archived);
+    const byId = Object.fromEntries(activeHabits.map((h) => [h.id, h]));
+    const activeIds = new Set(activeHabits.map((h) => h.id));
+    const liveEvents = db.events.filter((ev) => !ev.deleted_at);
+    const manualRollups = new Set(
+      db.edges
+        .filter((e) => e.relation_type === "rollup")
+        .map((e) => `${e.source_id}=>${e.target_id}`)
+    );
+    const affs = computeHabitAffinities(activeIds, liveEvents, day);
+    const candidates = [];
+    for (const [srcId, list] of Object.entries(affs)) {
+      if (!byId[srcId]) continue;
+      for (const m of list || []) {
+        if (m.kind !== "after" || Number(m.count || 0) < 2 || Number(m.score || 0) < 0.35) continue;
+        if (!byId[m.id] || manualRollups.has(`${srcId}=>${m.id}`)) continue;
+        candidates.push({
+          id: null,
+          source_id: srcId,
+          target_id: m.id,
+          source_name: byId[srcId].name,
+          target_name: byId[m.id].name,
+          relation_type: "pattern",
+          weight: Math.round(Number(m.score || 0) * 100) / 100,
+          delta: Math.round(Number(m.score || 0) * 100) / 100,
+          context_window: "any",
+          is_ai: true,
+          prior_weight: null,
+          ai_window: "any",
+        });
+      }
+    }
+    candidates.sort((a, b) => Math.abs(b.weight) - Math.abs(a.weight));
+    const perSrc = {};
+    const picked = [];
+    for (const c of candidates) {
+      if (picked.length >= 8) break;
+      if ((perSrc[c.source_id] || 0) >= 2) continue;
+      perSrc[c.source_id] = (perSrc[c.source_id] || 0) + 1;
+      picked.push(c);
+    }
+    return {
+      day,
+      engine: "local",
+      engine_label: "Lokal",
+      patterns: picked,
     };
   }
 
@@ -1642,6 +1693,7 @@
 
     if (path === "/api/health") return { status: "ok", mode: "browser-local" };
     if (path === "/api/today") return computeToday(db, u.searchParams.get("day"));
+    if (path === "/api/patterns") return computeLocalPatterns(db, u.searchParams.get("day"));
     if (path === "/api/log" && method === "GET") {
       const endParam = (u.searchParams.get("end") || todayStr()).slice(0, 10);
       const startParam = (u.searchParams.get("start") || shiftDayStr(endParam, -6)).slice(0, 10);

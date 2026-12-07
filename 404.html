@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v=120" />
 </head>
 <body>
   <header class="topbar">
@@ -64,6 +64,7 @@
           <button class="btn ghost icon-btn" id="btn-next-day" data-i18n-title="next_day" title="Nächster Tag">→</button>
           <button class="btn ghost sm hidden" id="btn-go-today" data-i18n="today">Heute</button>
         </div>
+        <button type="button" class="btn ghost sm qc-mobile-toggle" id="btn-qc-mobile-toggle" aria-expanded="false">+ Karte</button>
 
         <form id="quick-create-form" class="quick-create">
           <label class="qc-color-picker" id="qc-color-wrap" style="background:#2563eb" data-i18n-title="lbl_color" title="Farbe">
@@ -83,8 +84,9 @@
           <input type="number" id="qc-target" step="any" data-i18n-placeholder="qc_target_ph" placeholder="Ziel (opt.)" class="num-sm hidden" />
           <select id="qc-period" data-i18n-title="qc_period_title" title="Zeitraum" class="hidden">
             <option value="day" selected data-i18n="per_day_short">/ Tag</option>
-            <option value="week" data-i18n="per_week_short">/ Woche</option>
-            <option value="month" data-i18n="per_month_short">/ Monat</option>
+            <option value="24h" data-i18n="per_24h_short">/ 24h</option>
+            <option value="week" data-i18n="per_week_short">/ 7T</option>
+            <option value="month" data-i18n="per_month_short">/ 30T</option>
           </select>
           <button type="submit" class="btn primary sm" data-i18n="btn_create">Anlegen</button>
         </form>
@@ -120,6 +122,10 @@
         </p>
       </div>
 
+      <div id="focus-clusters" class="focus-clusters hidden"></div>
+      <div id="habit-grid" class="habit-grid"></div>
+      <div id="dormant-habits-wrap" class="dormant-wrap hidden"></div>
+
       <div id="tasks-panel" class="panel tasks-panel">
         <div class="panel-head">
           <h3><span data-i18n="tasks_title">Offene Zettel</span> <span id="tasks-count" class="muted mono"></span></h3>
@@ -141,6 +147,7 @@
           <button type="submit" class="btn primary sm" id="tk-submit-btn" data-i18n="tk_add_btn">+</button>
           <button type="button" class="btn ghost sm hidden" id="tk-edit-cancel" data-i18n-title="tk_edit_cancel_title" title="Bearbeiten abbrechen (Esc)">×</button>
         </form>
+        <div id="tk-tag-chips" class="tag-suggest-row tk-tag-chips hidden"></div>
         <div id="tasks-habit-pills" class="task-habit-pills hidden"></div>
         <div id="tasks-actionable-list" class="task-list"></div>
         <div id="tasks-more-wrap" class="task-more-wrap hidden"></div>
@@ -153,10 +160,6 @@
           <div id="tasks-done-list" class="task-list" style="margin-top:6px;"></div>
         </details>
       </div>
-
-      <div id="focus-clusters" class="focus-clusters hidden"></div>
-      <div id="habit-grid" class="habit-grid"></div>
-      <div id="dormant-habits-wrap" class="dormant-wrap hidden"></div>
 
       <div class="panel log-panel">
         <div class="panel-head">
@@ -206,7 +209,7 @@
         <div class="graph-body">
           <div class="graph-toolbar">
             <div class="row-inline" style="gap:6px;flex-wrap:wrap;">
-              <button type="button" class="pill" id="btn-graph-hyps" data-i18n="graph_toggle_hyps">+ Annahmen</button>
+              <button type="button" class="pill" id="btn-graph-hyps" data-i18n="graph_toggle_hyps">+ Annahmen &amp; Muster</button>
               <button type="button" class="pill" id="btn-graph-linked" data-i18n="graph_only_linked">Nur verbundene</button>
             </div>
             <div class="row-inline" style="gap:4px;">
@@ -249,21 +252,6 @@
                   <option value="measure" data-i18n="opt_measure">Messwert (Ø · z. B. °C, kg, bpm)</option>
                 </select>
               </label>
-              <label class="field">
-                <span data-i18n="lbl_target">Ziel / Limit (optional)</span>
-                <input type="number" id="hf-target" step="any" data-i18n-placeholder="opt_placeholder" placeholder="optional" />
-              </label>
-            </div>
-
-            <div class="row-2">
-              <label class="field">
-                <span data-i18n="lbl_period">Zeitraum</span>
-                <select id="hf-period">
-                  <option value="day" selected data-i18n="opt_per_day">pro Tag</option>
-                  <option value="week" data-i18n="opt_per_week">pro Woche (Mo–So)</option>
-                  <option value="month" data-i18n="opt_per_month">pro Monat</option>
-                </select>
-              </label>
               <div class="unit-step-pair">
                 <label class="field" style="flex:1;min-width:0;">
                   <span data-i18n="lbl_unit">Einheit</span>
@@ -275,6 +263,28 @@
                 <label class="field" style="width:82px;flex-shrink:0;">
                   <span data-i18n="lbl_tap_step">Schritt</span>
                   <input type="number" id="hf-step" value="1" min="0.05" step="0.05" class="mono" data-i18n-title="hf_step_title" title="Schnell-Tap Schrittweite (Standard: 1 · z. B. 0.2 bei Gramm)" />
+                </label>
+              </div>
+            </div>
+
+            <div class="field is-muted" id="hf-targets-field">
+              <span data-i18n="lbl_targets_multi">Ziele / Limits pro Zeitfenster (optional)</span>
+              <div class="targets-grid">
+                <label class="target-cell">
+                  <span data-i18n="per_lbl_day">Tag</span>
+                  <input type="number" id="hf-tgt-day" min="0" step="any" class="mono" placeholder="—" />
+                </label>
+                <label class="target-cell">
+                  <span data-i18n="per_lbl_24h">24h</span>
+                  <input type="number" id="hf-tgt-24h" min="0" step="any" class="mono" placeholder="—" />
+                </label>
+                <label class="target-cell">
+                  <span data-i18n="per_lbl_week">7T</span>
+                  <input type="number" id="hf-tgt-week" min="0" step="any" class="mono" placeholder="—" />
+                </label>
+                <label class="target-cell">
+                  <span data-i18n="per_lbl_month">30T</span>
+                  <input type="number" id="hf-tgt-month" min="0" step="any" class="mono" placeholder="—" />
                 </label>
               </div>
             </div>
@@ -366,13 +376,9 @@
           <div class="panel">
             <div class="panel-head">
               <h3 data-i18n-html="routing_title_html">Live-Routing (<span class="pos">+</span> / <span class="neg">−</span>)</h3>
-              <div class="mode-switch" id="routing-mode-switch" role="group" data-i18n-title="routing_mode_title" title="Steuert nur die Live-Gewichte auf dem Heute-Tab (Benachrichtigungen bleiben unberührt)">
-                <button type="button" class="mode-btn active" data-routing-mode="observed" data-i18n="routing_mode_manual">Eigene Regeln</button>
-                <button type="button" class="mode-btn" data-routing-mode="tabpfn" data-i18n="routing_mode_ai">Adaptiv (TabPFN)</button>
-              </div>
             </div>
             <p class="muted sm-text" data-i18n-html="routing_desc_html">
-              Alles kann frei auf alles andere routen: z. B. <code>Bild gemalt +1 → Kreativ</code> oder <code>Kaffee −1 → Schlaf</code>.
+              Feste Buchhaltung („gehört zu“): z. B. <code>Duschen +1 → Hygiene</code> oder <code>Kiffen −0,5 → Gesundheit</code>. TabPFN-Muster buchen nichts um, sondern erscheinen separat als Hinweise.
             </p>
             <form id="rollup-form" class="edge-form">
               <input type="hidden" id="rf-edit-id" />
@@ -412,6 +418,7 @@
                 <select id="hyp-sign">
                   <option value="1" data-i18n="hyp_pos">+ fördert</option>
                   <option value="-1" data-i18n="hyp_neg">− bremst</option>
+                  <option value="0" data-i18n="hyp_open">~ verbunden (offen)</option>
                 </select>
                 <span class="arrow">→</span>
                 <select id="hyp-target" required></select>
@@ -693,12 +700,12 @@
         </label>
       </div>
 
-      <div id="retro-rows" class="retro-rows"></div>
-
-      <form id="retro-inline-add" class="row-inline" style="margin-top:8px;">
-        <input type="text" id="retro-new-habit" data-i18n-placeholder="retro_new_ph" placeholder="Fehlt was? Direkt neues Habit eintippen (z. B. Buch lesen)..." style="flex:1;" />
-        <button type="submit" class="btn ghost sm" data-i18n="btn_add_inline">+ Hinzufügen</button>
+      <form id="retro-inline-add" class="row-inline" style="margin-bottom:8px;">
+        <input type="search" id="retro-new-habit" data-i18n-placeholder="retro_new_ph" placeholder="Karte suchen — oder neu anlegen (z. B. Buch lesen)..." style="flex:1;" autocomplete="off" />
+        <button type="submit" id="btn-retro-create" class="btn primary sm hidden" data-i18n="btn_add_inline">+ Erstellen</button>
       </form>
+
+      <div id="retro-rows" class="retro-rows"></div>
 
       <input type="text" id="retro-note" data-i18n-placeholder="retro_note_ph" placeholder="Notiz für dich — #tags (ab 2 Tagen) fließen ins Modell..." style="margin-top:10px;width:100%;" />
       <div id="retro-tag-chips" class="tag-suggest-row hidden"></div>
@@ -957,11 +964,11 @@
   </nav>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/i18n.js"></script>
-  <script src="/static/qr.js"></script>
-  <script src="/static/local-engine.js"></script>
-  <script src="/static/e2ee-sync.js"></script>
-  <script src="/static/graph-view.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/i18n.js?v=120"></script>
+  <script src="/static/qr.js?v=120"></script>
+  <script src="/static/local-engine.js?v=120"></script>
+  <script src="/static/e2ee-sync.js?v=120"></script>
+  <script src="/static/graph-view.js?v=120"></script>
+  <script src="/static/app.js?v=120"></script>
 </body>
 </html>

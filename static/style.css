@@ -492,6 +492,12 @@ input[readonly]:focus {
   color: var(--muted);
   white-space: nowrap;
 }
+.today-group-sum {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
 .today-group-line {
   flex: 1;
   height: 1px;
@@ -872,6 +878,7 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
   flex-direction: column;
   gap: 14px;
   margin-bottom: 18px;
+  scroll-margin-top: 76px;
 }
 .focus-cluster {
   background: color-mix(in srgb, var(--surface) 60%, var(--bg));
@@ -958,6 +965,30 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
 .badge.met, .badge.within_limit, .badge.kind-min { background: var(--pos-bg); color: var(--pos); }
 .badge.warning { background: var(--warn-bg); color: var(--warn); }
 .badge.exceeded, .badge.kind-max { background: var(--neg-bg); color: var(--neg); }
+button.badge-switchable {
+  appearance: none;
+  border: 1px solid transparent;
+  cursor: pointer;
+  line-height: 1.35;
+  transition: transform 0.12s var(--ease), border-color 0.16s var(--ease), filter 0.16s var(--ease);
+}
+button.badge-switchable:hover {
+  border-color: currentColor;
+  filter: brightness(0.97);
+}
+button.badge-switchable:active {
+  transform: scale(0.97);
+}
+.badge-per {
+  opacity: 0.56;
+  font-weight: 400;
+}
+.badge-per.is-active {
+  opacity: 1;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 
 .hc-metrics {
   display: flex;
@@ -1051,6 +1082,57 @@ body.dark .active-chip { color: #5ec2a6; background: rgba(54, 132, 112, 0.24); }
 }
 .chip.route-out-chip.ai-chip {
   border-color: color-mix(in srgb, var(--ai) 38%, var(--border));
+}
+.hc-flow-pattern {
+  margin-top: 1px;
+}
+.hc-flow-pattern .hc-flow-lbl {
+  font-style: italic;
+  font-weight: 500;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+.chip.pattern-chip {
+  font-family: var(--sans);
+  font-size: 11px;
+  font-style: italic;
+  padding: 1px 7px;
+  background: transparent;
+  color: var(--muted);
+  border: 1px dotted var(--border-strong);
+}
+.chip.pattern-chip.pat-warn {
+  color: color-mix(in srgb, var(--neg) 78%, var(--muted));
+  border-color: color-mix(in srgb, var(--neg) 42%, var(--border));
+}
+.chip.pattern-chip.pat-good {
+  color: color-mix(in srgb, var(--pos) 74%, var(--muted));
+  border-color: color-mix(in srgb, var(--pos) 36%, var(--border));
+}
+button.chip-jump {
+  appearance: none;
+  cursor: pointer;
+  text-align: left;
+  line-height: 1.35;
+  transition: transform 0.12s var(--ease), filter 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+button.chip-jump:not(.route-out-chip):not(.pattern-chip) {
+  border: 1px solid transparent;
+}
+button.chip-jump:hover {
+  filter: brightness(0.95);
+  border-color: currentColor;
+}
+button.chip-jump:active {
+  transform: scale(0.96);
+}
+@keyframes cardPullPulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 44%, transparent); }
+  55% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 20%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.habit-card.card-pull-pulse {
+  animation: cardPullPulse 0.65s var(--ease);
 }
 .chip.more-chip {
   color: var(--muted);

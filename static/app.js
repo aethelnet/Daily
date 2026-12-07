@@ -142,6 +142,17 @@ const state = {
   stateDims: [],
   archivedDims: [],
   edges: [],
+  patterns: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("daily_patterns_cache") || "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  })(),
+  patternsDay: null,
+  patternsFetchedAt: 0,
+  patternsPromise: null,
   tasks: [],
   taskFilterHabitId: null,
   addingPrereqForTaskId: null,
@@ -157,6 +168,14 @@ const state = {
   showEmptyRhythms: false,
   lastMatrixData: null,
   toggledFocus: [],
+  cardPeriodView: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("daily_card_period_view") || "{}");
+      return raw && typeof raw === "object" ? raw : {};
+    } catch {
+      return {};
+    }
+  })(),
   selectedStateCurveId: null,
   lastStateCurves: [],
   lastTimelineMeta: null,
@@ -492,6 +511,38 @@ function syncSortUI() {
   });
 }
 
+function loadPatterns(force = false) {
+  const dayKey = state.day;
+  if (!force && state.patternsPromise && state.patternsDay === dayKey) return state.patternsPromise;
+  if (!force && state.patternsDay === dayKey && Date.now() - state.patternsFetchedAt < 60000) {
+    return Promise.resolve(state.patterns || []);
+  }
+  state.patternsDay = dayKey;
+  const p = api(`/api/patterns?day=${encodeURIComponent(dayKey)}`)
+    .then((res) => {
+      const next = Array.isArray(res && res.patterns) ? res.patterns : [];
+      const prevSig = JSON.stringify(state.patterns || []);
+      const nextSig = JSON.stringify(next);
+      state.patterns = next;
+      state.patternsFetchedAt = Date.now();
+      try {
+        localStorage.setItem("daily_patterns_cache", nextSig);
+      } catch {}
+      if (state.patternsPromise === p) state.patternsPromise = null;
+      if (prevSig !== nextSig) {
+        if (state.tab === "today" && state.todayData) renderToday(state.todayData);
+        if (state.tab === "setup") renderRoutingGraph(0.2);
+      }
+      return next;
+    })
+    .catch(() => {
+      if (state.patternsPromise === p) state.patternsPromise = null;
+      return state.patterns || [];
+    });
+  state.patternsPromise = p;
+  return p;
+}
+
 async function loadToday() {
   $("#day-picker").value = state.day;
   const lbl = $("#day-title-label");
@@ -518,9 +569,9 @@ async function loadToday() {
     state.activeMoodGroup = savedMg === "all" || state.moodGroups.some((g) => g.id === savedMg) ? savedMg : (state.moodGroups[0] ? state.moodGroups[0].id : "all");
     state.tags = meta.tags || [];
     localStorage.setItem(`daily_today_cache_${state.day}`, JSON.stringify(data));
-    syncRoutingModeUI(data.routing_mode || state.settings.routing_mode || "observed");
     syncNudgeModeUI(state.settings.nudge_mode || "observed");
     renderToday(data);
+    loadPatterns();
     if (!qcColorDirty) syncQuickCreateColor();
     if (state.logRange) {
       await loadLogRange(state.logRange.start, state.logRange.end);
@@ -578,6 +629,59 @@ function kindBadgeClass(h) {
   if (h.kind === "min") return "kind-min";
   if (h.kind === "max") return "kind-max";
   return "neutral";
+}
+
+function resolveCardPeriodView(h) {
+  const tMap = habitTargetsMap(h);
+  const tKeys = PERIOD_ORDER.filter((p) => tMap[p] !== undefined);
+  const isMultiTarget = tKeys.length > 1 && (h.kind === "min" || h.kind === "max");
+  const savedPer = isMultiTarget ? state.cardPeriodView[h.id] : null;
+  const activePer =
+    savedPer && tKeys.includes(savedPer)
+      ? savedPer
+      : h.active_target_period || h.target_period || "day";
+  const activeTarget = isMultiTarget
+    ? tMap[activePer]
+    : h.active_target != null
+      ? h.active_target
+      : h.target;
+  const pEffs = h.period_effectives || {};
+  const wStats = h.window_statuses || {};
+  const periodEffective = isMultiTarget
+    ? pEffs[activePer] != null
+      ? pEffs[activePer]
+      : activePer === "day"
+        ? h.effective
+        : 0
+    : activePer !== "day" && h.period_effective != null
+      ? h.period_effective
+      : h.effective;
+  const activeStatus = isMultiTarget && wStats[activePer] ? wStats[activePer] : h.status;
+  const viewH = isMultiTarget
+    ? {
+        ...h,
+        active_target_period: activePer,
+        active_target: activeTarget,
+        period_effective: periodEffective,
+        status: activeStatus,
+      }
+    : h;
+  return { tMap, tKeys, isMultiTarget, activePer, activeTarget, periodEffective, activeStatus, viewH };
+}
+
+function renderTodayKindBadgeHtml(h, view) {
+  if (!view.isMultiTarget) {
+    return `<span class="badge ${esc(kindBadgeClass(view.viewH))}">${esc(kindBadgeText(h))}</span>`;
+  }
+  const arrowPrefix = h.kind === "max" ? "↓ ≤ " : "↑ ≥ ";
+  const unitSfx = h.unit && h.unit !== "x" ? ` ${esc(h.unit)}` : "";
+  const segs = view.tKeys
+    .map((p) => {
+      const isAct = p === view.activePer;
+      return `<span class="badge-per${isAct ? " is-active" : ""}">${esc(`${fmtNum(view.tMap[p])}${periodCompact(p)}`)}</span>`;
+    })
+    .join(" · ");
+  return `<button type="button" class="badge badge-switchable ${esc(kindBadgeClass(view.viewH))}" data-cycle-period="${esc(h.id)}" title="${esc(t("badge_cycle_period_title"))}">${arrowPrefix}${segs}${unitSfx}</button>`;
 }
 
 function barPercentAndColor(h) {
@@ -678,7 +782,8 @@ function edgeValenceChipClass(weight, targetKind, isAi = false) {
 }
 
 function renderHabitCardHtml(h, opts = {}) {
-  const bar = barPercentAndColor(h);
+  const view = resolveCardPeriodView(h);
+  const bar = barPercentAndColor(view.viewH);
   const neighbors = getConnectedNeighbors(h.id);
   const hasLinks = neighbors.length > 0;
   const isToggled = state.toggledFocus.includes(h.id);
@@ -686,6 +791,7 @@ function renderHabitCardHtml(h, opts = {}) {
   const activeMins = isActive ? elapsedMinutesSince(h.active_since) : 0;
   const activeDurTxt = isActive ? formatDurationMin(activeMins) : "";
   const hasBlockMode = !!(h.block_minutes && Number(h.block_minutes) > 0) || isActive;
+  const activeIdSet = new Set((state.habits || []).map((x) => x.id));
 
   const aiPrefix = `${t("mode_ai")} `;
   const sortedContribs = [...(h.contributors || [])].sort(
@@ -717,7 +823,11 @@ function renderHabitCardHtml(h, opts = {}) {
           const viaHtml = viaList.length
             ? ` <span class="chip-via">· ${esc(t("flow_via", { name: viaList.join(", ") }))}</span>`
             : "";
-          return `<span class="chip ${cls}">${pfx}${c.delta >= 0 ? "+" : ""}${fmtNum(c.delta)} ${esc(c.from_name)}${viaHtml}</span>`;
+          const labelHtml = `${pfx}${c.delta >= 0 ? "+" : ""}${fmtNum(c.delta)} ${esc(c.from_name)}${viaHtml}`;
+          if (c.from_id && activeIdSet.has(c.from_id)) {
+            return `<button type="button" class="chip chip-jump ${cls}" data-jump-habit="${esc(c.from_id)}" title="${esc(t("chip_pull_title", { name: c.from_name }))}">${labelHtml}</button>`;
+          }
+          return `<span class="chip ${cls}">${labelHtml}</span>`;
         })
         .join("") + contribMoreHtml
     : "";
@@ -736,13 +846,45 @@ function renderHabitCardHtml(h, opts = {}) {
         .map((r) => {
           const cls = edgeValenceChipClass(r.weight, habitKindById(r.target_id), r.is_ai);
           const pfx = r.is_ai ? aiPrefix : "";
-          const tip =
+          const pullTip = t("chip_pull_title", { name: r.target_name });
+          const tipTxt =
             r.is_ai && r.prior_weight != null
-              ? `title="Prior: ${r.prior_weight >= 0 ? "+" : ""}${fmtNum(r.prior_weight)} → ${t("mode_ai")}: ${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)}"`
-              : "";
-          return `<span class="chip route-out-chip ${cls}" ${tip}>${pfx}${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)} ${esc(r.target_name)}</span>`;
+              ? `Prior: ${r.prior_weight >= 0 ? "+" : ""}${fmtNum(r.prior_weight)} → ${t("mode_ai")}: ${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)} · ${pullTip}`
+              : pullTip;
+          const labelTxt = `${pfx}${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)} ${esc(r.target_name)}`;
+          if (r.target_id && activeIdSet.has(r.target_id)) {
+            return `<button type="button" class="chip route-out-chip chip-jump ${cls}" data-jump-habit="${esc(r.target_id)}" title="${esc(tipTxt)}">${labelTxt}</button>`;
+          }
+          return `<span class="chip route-out-chip ${cls}" title="${esc(tipTxt)}">${labelTxt}</span>`;
         })
         .join("") + routesMoreHtml
+    : "";
+  const habitPatterns = (state.patterns || [])
+    .filter((p) => p && p.source_id === h.id && activeIdSet.has(p.target_id))
+    .slice(0, 2);
+  const patternsHtml = habitPatterns.length
+    ? habitPatterns
+        .map((p) => {
+          const w = Number(p.delta != null ? p.delta : p.weight || 0);
+          const arrow = w >= 0 ? "↗" : "↘";
+          const tKind = habitKindById(p.target_id);
+          const patCls =
+            (tKind === "max" && w > 0) || (tKind === "min" && w < 0)
+              ? "pat-warn"
+              : (tKind === "min" && w > 0) || (tKind === "max" && w < 0)
+                ? "pat-good"
+                : "";
+          const winPart =
+            p.ai_window && p.ai_window !== "any" ? ` (${windowLabel(p.ai_window)})` : "";
+          const tip = t("flow_pattern_tip", {
+            src: h.name,
+            win: winPart,
+            delta: `${w >= 0 ? "+" : ""}${fmtNum(w)}`,
+            dst: p.target_name || "",
+          });
+          return `<button type="button" class="chip pattern-chip chip-jump ${patCls}" data-jump-habit="${esc(p.target_id)}" title="${esc(tip)}">${arrow} ${esc(p.target_name)}</button>`;
+        })
+        .join("")
     : "";
   const flowRowsHtml = [
     contribHtml
@@ -751,17 +893,16 @@ function renderHabitCardHtml(h, opts = {}) {
     routesHtml
       ? `<div class="hc-flow-row hc-flow-out"><span class="hc-flow-lbl">${esc(t("flow_out_lbl"))}</span><div class="hc-flow-chips">${routesHtml}</div></div>`
       : "",
+    patternsHtml
+      ? `<div class="hc-flow-row hc-flow-pattern"><span class="hc-flow-lbl">${esc(t("flow_pattern_lbl"))}</span><div class="hc-flow-chips">${patternsHtml}</div></div>`
+      : "",
   ]
     .filter(Boolean)
     .join("");
   const isMeasure = h.kind === "measure";
   const hasTodayMeasure = isMeasure && (h.event_count || 0) > 0;
-  const tMap = habitTargetsMap(h);
-  const tKeys = PERIOD_ORDER.filter((p) => tMap[p] !== undefined);
-  const isMultiTarget = tKeys.length > 1 && (h.kind === "min" || h.kind === "max");
-  const activePer = h.active_target_period || h.target_period || "day";
-  const activeTarget = h.active_target != null ? h.active_target : h.target;
-  const heroVal = (isMultiTarget || activePer !== "day") && h.period_effective != null ? h.period_effective : h.effective;
+  const { tMap, tKeys, isMultiTarget, activePer, activeTarget, periodEffective } = view;
+  const heroVal = isMultiTarget || activePer !== "day" ? periodEffective : h.effective;
   const heroDisplay = isMeasure ? (hasTodayMeasure ? fmtNum(h.effective) : "—") : fmtNum(heroVal);
   const measureUnitSuffix = h.unit ? ` ${h.unit}` : "";
   const buildMultiSubLine = () => {
@@ -847,10 +988,10 @@ function renderHabitCardHtml(h, opts = {}) {
       <button class="btn sm btn-tap" data-act="tap" data-id="${esc(h.id)}">+${fmtNum(habitTapStep(h))}</button>`;
 
   return `
-  <div class="habit-card status-${esc(h.status)} ${extraCls}" style="--card-accent:${esc(h.color)}" data-id="${esc(h.id)}" data-has-links="${hasLinks ? "1" : "0"}">
+  <div class="habit-card status-${esc(view.viewH.status)} ${extraCls}" style="--card-accent:${esc(h.color)}" data-id="${esc(h.id)}" data-has-links="${hasLinks ? "1" : "0"}">
     <div class="hc-top">
       <span class="hc-name">${esc(h.name)}${caret}</span>
-      <div class="row-inline hc-badges">${activePillHtml}${taskPillHtml}${relTag}<span class="badge ${esc(kindBadgeClass(h))}">${esc(kindBadgeText(h))}</span></div>
+      <div class="row-inline hc-badges">${activePillHtml}${taskPillHtml}${relTag}${renderTodayKindBadgeHtml(h, view)}</div>
     </div>
     <div class="hc-metrics">
       <span class="hc-val-wrap"><span class="hc-big${isMeasure && !hasTodayMeasure ? " is-empty" : ""}">${heroDisplay}</span>${denomHtml}</span>
@@ -1425,7 +1566,7 @@ function renderToday(data) {
   } else {
     empty.classList.add("hidden");
 
-    // Helper: in "Eigene Reihenfolge", render crisp full-width group dividers whenever groups exist (named groups always above "Ohne Gruppe"!)
+    // Helper: in "Eigene Reihenfolge", render crisp full-width group dividers with a quiet live daily sum whenever > 0
     const renderGroupedGridItems = (items, getHabit, renderItem) => {
       if (!items.length) return "";
       const hasAnyGroup = !isSmart && items.some((it) => {
@@ -1447,8 +1588,16 @@ function renderToday(data) {
       }
       const out = [];
       for (const [g, arr] of namedBuckets.entries()) {
+        const countable = (data.habits || []).filter(
+          (h) => String(h.group_name || "").trim() === g && h.kind !== "measure"
+        );
+        const groupSum = Math.round(countable.reduce((acc, h) => acc + Math.max(0, Number(h.direct || 0)), 0) * 100) / 100;
+        const sumBadge =
+          groupSum > 0
+            ? `<span class="today-group-sum">${esc(t("card_multi_today", { today: fmtNum(groupSum) }))}</span>`
+            : "";
         out.push(
-          `<div class="today-group-divider" data-today-group="${esc(g)}"><span class="today-group-title">${esc(g)}</span><span class="today-group-line" aria-hidden="true"></span></div>`
+          `<div class="today-group-divider" data-today-group="${esc(g)}"><span class="today-group-title">${esc(g)}</span>${sumBadge}<span class="today-group-line" aria-hidden="true"></span></div>`
         );
         arr.forEach((it) => out.push(renderItem(it)));
       }
@@ -3271,12 +3420,6 @@ function syncNudgeModeUI(mode) {
   });
 }
 
-function syncRoutingModeUI(mode) {
-  $$("[data-routing-mode]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.routingMode === mode);
-  });
-}
-
 function renderLanPairingPanel(pairInfo) {
   const lanClientFields = $("#sync-lan-client-fields");
   if (pairInfo && pairInfo.standalone) {
@@ -3304,10 +3447,11 @@ async function loadSetup(editId = null, opts = {}) {
   state.habits = all.filter((h) => !h.archived);
   state.archivedHabits = all.filter((h) => !!h.archived);
   state.edges = data.edges;
-  state.graphEdges = data.active_graph_edges || data.edges;
+  state.graphEdges = data.edges;
   state.liquidByHabit = data.liquid || {};
   state.settings = data.settings || {};
   renderSetup(null, null);
+  loadPatterns();
   if (editId) populateHabitForm(editId, { scroll: !opts.skipScroll });
   prefillRoutingFromTodayFocus(editId);
   pairPromise.then((pairInfo) => {
@@ -3652,7 +3796,6 @@ function renderSetup(pairInfo = null, e2eeInfo = null) {
   $("#set-followup").checked = state.settings.followup_enabled !== "0";
   const setTkEl = $("#set-task-nudges");
   if (setTkEl) setTkEl.checked = state.settings.task_nudges_enabled !== "0";
-  syncRoutingModeUI(state.settings.routing_mode || "observed");
   syncNudgeModeUI(state.settings.nudge_mode || "observed");
 
   // Populate edge selects (prefer a sensible non-self target, e.g. a Mehr goal over a Weniger limit)
@@ -3709,11 +3852,8 @@ function renderSetup(pairInfo = null, e2eeInfo = null) {
 function renderRollupList({ keepAcClosed = false } = {}) {
   const box = $("#rollup-list");
   if (!box) return;
-  const isAiRouting = (state.settings && state.settings.routing_mode) === "tabpfn";
-  const srcEdges =
-    isAiRouting && Array.isArray(state.graphEdges) && state.graphEdges.length
-      ? state.graphEdges
-      : state.edges || [];
+  const isAiRouting = false;
+  const srcEdges = state.edges || [];
   const rollups = srcEdges.filter((e) => e.relation_type === "rollup");
   if (!rollups.length) {
     box.innerHTML = `<div class="muted sm-text">${esc(t("no_rollups"))}</div>`;
@@ -4080,7 +4220,7 @@ function renderRoutingGraph(reheat = 0.5) {
   if (!g) return;
   g.update({
     habits: state.habits || [],
-    edges: state.graphEdges || state.edges || [],
+    edges: [...(state.edges || []), ...(state.patterns || [])],
     todayHabits: (state.todayData && state.todayData.habits) || [],
     liquidByHabit: state.liquidByHabit || {},
     reheat,
@@ -6334,6 +6474,48 @@ function bindEvents() {
       }
       return;
     }
+    const cycleBtn = e.target.closest("[data-cycle-period]");
+    if (cycleBtn) {
+      const id = cycleBtn.dataset.cyclePeriod;
+      const h = ((state.todayData && state.todayData.habits) || []).find((x) => x.id === id);
+      if (h) {
+        const tKeys = PERIOD_ORDER.filter((p) => habitTargetsMap(h)[p] !== undefined);
+        if (tKeys.length > 1) {
+          const cur = resolveCardPeriodView(h).activePer;
+          const nextPer = tKeys[(tKeys.indexOf(cur) + 1) % tKeys.length];
+          state.cardPeriodView[id] = nextPer;
+          try {
+            localStorage.setItem("daily_card_period_view", JSON.stringify(state.cardPeriodView));
+          } catch {}
+          renderToday(state.todayData);
+        }
+      }
+      return;
+    }
+    const jumpBtn = e.target.closest("[data-jump-habit]");
+    if (jumpBtn) {
+      const targetId = jumpBtn.dataset.jumpHabit;
+      if (targetId && ((state.todayData && state.todayData.habits) || []).some((x) => x.id === targetId)) {
+        if (!state.toggledFocus.includes(targetId)) {
+          state.toggledFocus.push(targetId);
+        }
+        clearRouteHighlight();
+        renderToday(state.todayData);
+        requestAnimationFrame(() => {
+          const fc = $("#focus-clusters");
+          if (fc && !fc.classList.contains("hidden")) {
+            fc.scrollIntoView({ behavior: "smooth", block: "start" });
+            const targetEl = fc.querySelector(`.habit-card[data-id="${CSS.escape(targetId)}"]`);
+            if (targetEl) {
+              targetEl.classList.remove("card-pull-pulse");
+              void targetEl.offsetWidth;
+              targetEl.classList.add("card-pull-pulse");
+            }
+          }
+        });
+      }
+      return;
+    }
     const btn = e.target.closest("button[data-act]");
     if (btn) {
       const id = btn.dataset.id;
@@ -8371,40 +8553,6 @@ function bindEvents() {
       }
     });
   }
-  // 2) Live-Routing mode (only affects Today routing weights — keeps notifications stable!)
-  const routingSwitch = $("#routing-mode-switch");
-  if (routingSwitch) {
-    routingSwitch.addEventListener("click", async (e) => {
-      const btn = e.target.closest("[data-routing-mode]");
-      if (!btn) return;
-      const mode = btn.dataset.routingMode;
-      syncRoutingModeUI(mode);
-      try {
-        state.settings = await api("/api/settings", {
-          method: "PATCH",
-          body: JSON.stringify({ routing_mode: mode }),
-        });
-        toast(mode === "tabpfn" ? t("routing_ai_toast") : t("routing_manual_toast"));
-        if (state.tab === "today") {
-          await loadToday();
-        } else if (state.tab === "setup") {
-          const [todayRes, setupRes] = await Promise.all([
-            api(`/api/today?day=${encodeURIComponent(state.day)}`),
-            api("/api/habits?include_archived=true"),
-          ]);
-          state.todayData = todayRes;
-          state.liquidByHabit = setupRes.liquid || {};
-          state.edges = setupRes.edges || state.edges;
-          state.graphEdges = setupRes.active_graph_edges || setupRes.edges || state.edges;
-          renderRollupList();
-          renderRoutingGraph(0.35);
-        }
-      } catch (err) {
-        toast(t("err_prefix", { msg: err.message }));
-      }
-    });
-  }
-
   // Toggleable 24h Rhythm legend (Ist-Peaks / Prognose morgen — same calm grammar as Befinden legend)
   const rhythmLegend = $("#rhythm-legend");
   if (rhythmLegend) {
