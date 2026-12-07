@@ -2422,7 +2422,7 @@ function needsAutoLogHistory() {
 
 function getAutoLogWindow() {
   const end = state.day;
-  const start = shiftDate(end, -29);
+  const start = shiftDate(end, -30);
   return { start, end, key: `${start}..${end}` };
 }
 
@@ -2594,20 +2594,92 @@ function renderLogTimeline({ events, snapshots, state_dimensions, habits, single
     return;
   }
 
-  // Multi-day grouped view with crisp day dividers
-  const groups = new Map();
-  for (const entry of timeline) {
-    if (!groups.has(entry.day)) groups.set(entry.day, []);
-    groups.get(entry.day).push(entry);
+  // Multi-day grouped view with crisp day dividers + rolling horizon markers (-24h, -7T/-7d, -30T/-30d)
+  const normTs = (s) => {
+    const x = String(s || "");
+    return x.length === 16 ? `${x}:00` : x.slice(0, 19);
+  };
+  const refDay = rangeEnd || singleDay || state.day;
+  const todayIso = localDateISO(new Date());
+  const markers = [];
+  if (refDay === todayIso) {
+    const nowMs = Date.now();
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const fmtLocalCutoff = (msBack) => {
+      const dt = new Date(nowMs - msBack);
+      const dayPart = `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+      const hm = `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+      const iso = `${dayPart}T${hm}:${pad2(dt.getSeconds())}`;
+      return { dayPart, hm, iso };
+    };
+    const c24 = fmtLocalCutoff(24 * 3600 * 1000);
+    const c7 = fmtLocalCutoff(7 * 24 * 3600 * 1000);
+    const c30 = fmtLocalCutoff(30 * 24 * 3600 * 1000);
+    markers.push({
+      key: "24h",
+      cutoffAt: c24.iso,
+      label: `${t("log_horizon_24h")} · ${c24.hm}`,
+      title: t("log_horizon_24h_tip", { hm: c24.hm }),
+    });
+    markers.push({
+      key: "7d",
+      cutoffAt: c7.iso,
+      label: `${t("log_horizon_7d")} · ${c7.hm}`,
+      title: t("log_horizon_7d_tip_exact", { day: fmtShortDay(c7.dayPart), hm: c7.hm }),
+    });
+    markers.push({
+      key: "30d",
+      cutoffAt: c30.iso,
+      label: `${t("log_horizon_30d")} · ${c30.hm}`,
+      title: t("log_horizon_30d_tip_exact", { day: fmtShortDay(c30.dayPart), hm: c30.hm }),
+    });
+  } else {
+    const weekStart = shiftDate(refDay, -6);
+    markers.push({
+      key: "7d",
+      cutoffAt: `${weekStart}T00:00:00`,
+      label: t("log_horizon_7d"),
+      title: t("log_horizon_7d_tip", { day: fmtShortDay(weekStart) }),
+    });
+    const monthStart = shiftDate(refDay, -29);
+    markers.push({
+      key: "30d",
+      cutoffAt: `${monthStart}T00:00:00`,
+      label: t("log_horizon_30d"),
+      title: t("log_horizon_30d_tip", { day: fmtShortDay(monthStart) }),
+    });
   }
+  markers.sort((a, b) => b.cutoffAt.localeCompare(a.cutoffAt));
+  let nextMarkerIdx = 0;
+
+  const dayCounts = new Map();
+  for (const entry of timeline) {
+    dayCounts.set(entry.day, (dayCounts.get(entry.day) || 0) + 1);
+  }
+  const renderMarkerHtml = (m) =>
+    `<div class="log-horizon-marker" data-horizon="${esc(m.key)}" title="${esc(m.title)}"><span class="log-horizon-pill">${esc(m.label)}</span></div>`;
+
   const html = [];
-  for (const [dayIso, entries] of groups.entries()) {
-    html.push(
-      `<div class="log-day-divider"><span>${esc(formatDayHeadline(dayIso))}</span><span class="log-day-count">${entries.length}</span></div>`
-    );
-    for (const entry of entries) {
-      html.push(renderLogEntryHtml(entry, dimsById, habitsById));
+  let prevDay = null;
+  for (const entry of timeline) {
+    const entryTs = normTs(entry.at);
+    const dayChanged = entry.day !== prevDay;
+    if (dayChanged) {
+      while (nextMarkerIdx < markers.length && entryTs < markers[nextMarkerIdx].cutoffAt) {
+        html.push(renderMarkerHtml(markers[nextMarkerIdx]));
+        nextMarkerIdx += 1;
+      }
+      html.push(
+        `<div class="log-day-divider"><span>${esc(formatDayHeadline(entry.day))}</span><span class="log-day-count">${dayCounts.get(entry.day)}</span></div>`
+      );
+      prevDay = entry.day;
+    } else {
+      while (nextMarkerIdx < markers.length && entryTs < markers[nextMarkerIdx].cutoffAt) {
+        html.push(renderMarkerHtml(markers[nextMarkerIdx]));
+        nextMarkerIdx += 1;
+      }
     }
+    html.push(renderLogEntryHtml(entry, dimsById, habitsById));
   }
   evList.innerHTML = html.join("");
 }

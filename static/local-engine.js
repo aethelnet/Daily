@@ -638,7 +638,10 @@
       const toIso = (dt) => `${dt.getFullYear()}-${p2(dt.getMonth() + 1)}-${p2(dt.getDate())}`;
       const toIsoSec = (dt) => `${toIso(dt)}T${p2(dt.getHours())}:${p2(dt.getMinutes())}:${p2(dt.getSeconds())}`;
       const isToday = day === todayStr();
-      const h24Start = isToday ? toIsoSec(new Date(Date.now() - 24 * 3600000)) : null;
+      const nowMs = Date.now();
+      const h24Start = isToday ? toIsoSec(new Date(nowMs - 24 * 3600000)) : null;
+      const wStartTs = isToday ? toIsoSec(new Date(nowMs - 7 * 24 * 3600000)) : null;
+      const mStartTs = isToday ? toIsoSec(new Date(nowMs - 30 * 24 * 3600000)) : null;
       const wStart = toIso(new Date(yy, mm - 1, dd - 6));
       const wEnd = day;
       const mStart = toIso(new Date(yy, mm - 1, dd - 29));
@@ -658,8 +661,12 @@
         const ts19 = rawTs.length >= 19 ? rawTs.slice(0, 19) : rawTs.length === 16 ? `${rawTs}:00` : rawTs;
         const amt = Number(ev.amount);
         if (h24Start && ts19 >= h24Start && ed <= day) { h24Dir[ev.habit_id] += amt; h24Cnt[ev.habit_id] += 1; }
-        if (ed >= wStart && ed <= wEnd) { wDir[ev.habit_id] += amt; wCnt[ev.habit_id] += 1; }
-        if (ed >= mStart && ed <= mEnd) { mDir[ev.habit_id] += amt; mCnt[ev.habit_id] += 1; }
+        if ((wStartTs && ts19 >= wStartTs && ed <= day) || (!wStartTs && ed >= wStart && ed <= wEnd)) {
+          wDir[ev.habit_id] += amt; wCnt[ev.habit_id] += 1;
+        }
+        if ((mStartTs && ts19 >= mStartTs && ed <= day) || (!mStartTs && ed >= mStart && ed <= mEnd)) {
+          mDir[ev.habit_id] += amt; mCnt[ev.habit_id] += 1;
+        }
       }
       for (const h of allHabits) {
         if (h.kind === "measure") {
