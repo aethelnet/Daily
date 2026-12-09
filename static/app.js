@@ -809,9 +809,10 @@ function renderHabitCardHtml(h, opts = {}) {
   const hiddenContribs = sortedContribs.slice(maxIn);
   const contribMoreHtml = hiddenContribs.length
     ? `<span class="chip more-chip" title="${esc(
-        hiddenContribs
-          .map((c) => `${c.delta >= 0 ? "+" : ""}${fmtNum(c.delta)} ${c.from_name}`)
-          .join(" · ")
+        `${t("flow_in_lbl")}: ` +
+          hiddenContribs
+            .map((c) => `${c.delta >= 0 ? "+" : ""}${fmtNum(c.delta)} ${c.from_name}`)
+            .join(" · ")
       )}">+${hiddenContribs.length}</span>`
     : "";
   const contribHtml = shownContribs.length
@@ -823,11 +824,13 @@ function renderHabitCardHtml(h, opts = {}) {
           const viaHtml = viaList.length
             ? ` <span class="chip-via">· ${esc(t("flow_via", { name: viaList.join(", ") }))}</span>`
             : "";
-          const labelHtml = `${pfx}${c.delta >= 0 ? "+" : ""}${fmtNum(c.delta)} ${esc(c.from_name)}${viaHtml}`;
+          const signVal = `${c.delta >= 0 ? "+" : ""}${fmtNum(c.delta)}`;
+          const labelHtml = `${pfx}${signVal} ${esc(c.from_name)}${viaHtml}`;
+          const tip = `${t("flow_in_lbl")}: ${signVal} ${c.from_name} · ${t("chip_pull_title", { name: c.from_name })}`;
           if (c.from_id && activeIdSet.has(c.from_id)) {
-            return `<button type="button" class="chip chip-jump ${cls}" data-jump-habit="${esc(c.from_id)}" title="${esc(t("chip_pull_title", { name: c.from_name }))}">${labelHtml}</button>`;
+            return `<button type="button" class="chip chip-jump ${cls}" data-jump-habit="${esc(c.from_id)}" title="${esc(tip)}">${labelHtml}</button>`;
           }
-          return `<span class="chip ${cls}">${labelHtml}</span>`;
+          return `<span class="chip ${cls}" title="${esc(`${t("flow_in_lbl")}: ${signVal} ${c.from_name}`)}">${labelHtml}</span>`;
         })
         .join("") + contribMoreHtml
     : "";
@@ -836,10 +839,11 @@ function renderHabitCardHtml(h, opts = {}) {
   const hiddenRoutes = sortedRoutes.slice(maxOut);
   const routesMoreHtml = hiddenRoutes.length
     ? `<span class="chip route-out-chip more-chip" title="${esc(
-        hiddenRoutes
-          .map((r) => `${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)} ${r.target_name}`)
-          .join(" · ")
-      )}">+${hiddenRoutes.length}</span>`
+        `${t("flow_out_lbl")}: ` +
+          hiddenRoutes
+            .map((r) => `${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)} ${r.target_name}`)
+            .join(" · ")
+      )}"><span class="chip-dir" aria-hidden="true">→</span>+${hiddenRoutes.length}</span>`
     : "";
   const routesHtml = shownRoutes.length
     ? shownRoutes
@@ -847,23 +851,40 @@ function renderHabitCardHtml(h, opts = {}) {
           const cls = edgeValenceChipClass(r.weight, habitKindById(r.target_id), r.is_ai);
           const pfx = r.is_ai ? aiPrefix : "";
           const pullTip = t("chip_pull_title", { name: r.target_name });
+          const signW = `${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)}`;
           const tipTxt =
             r.is_ai && r.prior_weight != null
-              ? `Prior: ${r.prior_weight >= 0 ? "+" : ""}${fmtNum(r.prior_weight)} → ${t("mode_ai")}: ${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)} · ${pullTip}`
-              : pullTip;
-          const labelTxt = `${pfx}${r.weight >= 0 ? "+" : ""}${fmtNum(r.weight)} ${esc(r.target_name)}`;
+              ? `${t("flow_out_lbl")}: Prior ${r.prior_weight >= 0 ? "+" : ""}${fmtNum(r.prior_weight)} → ${t("mode_ai")} ${signW} ${r.target_name} · ${pullTip}`
+              : `${t("flow_out_lbl")}: ${signW} ${r.target_name} · ${pullTip}`;
+          const labelHtml = `<span class="chip-dir" aria-hidden="true">→</span>${pfx}${signW} ${esc(r.target_name)}`;
           if (r.target_id && activeIdSet.has(r.target_id)) {
-            return `<button type="button" class="chip route-out-chip chip-jump ${cls}" data-jump-habit="${esc(r.target_id)}" title="${esc(tipTxt)}">${labelTxt}</button>`;
+            return `<button type="button" class="chip route-out-chip chip-jump ${cls}" data-jump-habit="${esc(r.target_id)}" title="${esc(tipTxt)}">${labelHtml}</button>`;
           }
-          return `<span class="chip route-out-chip ${cls}" title="${esc(tipTxt)}">${labelTxt}</span>`;
+          return `<span class="chip route-out-chip ${cls}" title="${esc(tipTxt)}">${labelHtml}</span>`;
         })
         .join("") + routesMoreHtml
     : "";
-  const habitPatterns = (state.patterns || [])
-    .filter((p) => p && p.source_id === h.id && activeIdSet.has(p.target_id))
-    .slice(0, 2);
-  const patternsHtml = habitPatterns.length
-    ? habitPatterns
+
+  const routeTargetIds = new Set(sortedRoutes.map((r) => r.target_id));
+  const allHabitPatterns = (state.patterns || []).filter(
+    (p) => p && p.source_id === h.id && activeIdSet.has(p.target_id) && !routeTargetIds.has(p.target_id)
+  );
+  const maxPat = isExpandedAnchor ? allHabitPatterns.length : hasBothDirs ? 1 : 2;
+  const shownPatterns = allHabitPatterns.slice(0, maxPat);
+  const hiddenPatterns = allHabitPatterns.slice(maxPat);
+  const patternsMoreHtml = hiddenPatterns.length
+    ? `<span class="chip pattern-chip more-chip" title="${esc(
+        `${t("flow_pattern_lbl")}: ` +
+          hiddenPatterns
+            .map((p) => {
+              const w = Number(p.delta != null ? p.delta : p.weight || 0);
+              return `${w >= 0 ? "↗" : "↘"} ${p.target_name || ""}`;
+            })
+            .join(" · ")
+      )}">~+${hiddenPatterns.length}</span>`
+    : "";
+  const patternsHtml = shownPatterns.length
+    ? shownPatterns
         .map((p) => {
           const w = Number(p.delta != null ? p.delta : p.weight || 0);
           const arrow = w >= 0 ? "↗" : "↘";
@@ -884,21 +905,14 @@ function renderHabitCardHtml(h, opts = {}) {
           });
           return `<button type="button" class="chip pattern-chip chip-jump ${patCls}" data-jump-habit="${esc(p.target_id)}" title="${esc(tip)}">${arrow} ${esc(p.target_name)}</button>`;
         })
-        .join("")
+        .join("") + patternsMoreHtml
     : "";
-  const flowRowsHtml = [
-    contribHtml
-      ? `<div class="hc-flow-row hc-flow-in"><span class="hc-flow-lbl">${esc(t("flow_in_lbl"))}</span><div class="hc-flow-chips">${contribHtml}</div></div>`
-      : "",
-    routesHtml
-      ? `<div class="hc-flow-row hc-flow-out"><span class="hc-flow-lbl">${esc(t("flow_out_lbl"))}</span><div class="hc-flow-chips">${routesHtml}</div></div>`
-      : "",
-    patternsHtml
-      ? `<div class="hc-flow-row hc-flow-pattern"><span class="hc-flow-lbl">${esc(t("flow_pattern_lbl"))}</span><div class="hc-flow-chips">${patternsHtml}</div></div>`
-      : "",
-  ]
-    .filter(Boolean)
-    .join("");
+
+  const outStreamHtml = `${routesHtml}${patternsHtml}`;
+  const flowRowsHtml =
+    contribHtml && outStreamHtml
+      ? `${contribHtml}<span class="hc-flow-sep" aria-hidden="true"></span>${outStreamHtml}`
+      : `${contribHtml}${outStreamHtml}`;
   const isMeasure = h.kind === "measure";
   const hasTodayMeasure = isMeasure && (h.event_count || 0) > 0;
   const { tMap, tKeys, isMultiTarget, activePer, activeTarget, periodEffective } = view;
