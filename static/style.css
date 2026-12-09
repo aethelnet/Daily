@@ -1026,36 +1026,27 @@ button.badge-switchable:active {
 
 .hc-routes {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.hc-flow-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  min-width: 0;
-}
-.hc-flow-lbl {
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-  padding-top: 3px;
-  min-width: 28px;
-  flex-shrink: 0;
-  user-select: none;
-}
-.hc-flow-chips {
-  display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 4px 5px;
   min-width: 0;
-  flex: 1 1 auto;
+}
+.hc-flow-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border-strong);
+  opacity: 0.55;
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+.chip-dir {
+  opacity: 0.68;
+  margin-right: 2px;
 }
 .chip {
   font-family: var(--mono);
   font-size: 11px;
+  line-height: 1.35;
   padding: 2px 7px;
   border-radius: 6px;
   background: var(--surface-2);
@@ -1083,20 +1074,12 @@ button.badge-switchable:active {
 .chip.route-out-chip.ai-chip {
   border-color: color-mix(in srgb, var(--ai) 38%, var(--border));
 }
-.hc-flow-pattern {
-  margin-top: 1px;
-}
-.hc-flow-pattern .hc-flow-lbl {
-  font-style: italic;
-  font-weight: 500;
-  opacity: 0.8;
-  white-space: nowrap;
-}
 .chip.pattern-chip {
   font-family: var(--sans);
   font-size: 11px;
   font-style: italic;
-  padding: 1px 7px;
+  line-height: 1.35;
+  padding: 2px 7px;
   background: transparent;
   color: var(--muted);
   border: 1px dotted var(--border-strong);
