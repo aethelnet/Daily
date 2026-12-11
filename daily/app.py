@@ -25,6 +25,7 @@ from .analytics import (
     compute_analysis_board,
     compute_day_summary,
     compute_note_tag_stats,
+    compute_state_pulse,
     compute_week_matrix,
     export_tabpfn_features_csv,
 )
@@ -310,10 +311,10 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
 
     app = FastAPI(title="Daily v0.1", version="0.1.0", lifespan=lifespan)
 
-    # Hardened CORS: allow localhost, Capacitor WebViews, daily.aethelburg.network, and private LAN/VPN origins only
+    # Hardened CORS: allow localhost, Capacitor WebViews, aethelburg PWAs, Tailscale MagicDNS, and private LAN/VPN origins only
     app.add_middleware(
         CORSMiddleware,
-        allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|100\.\d+\.\d+\.\d+)(:\d+)?|capacitor://localhost|ionic://localhost|https://daily\.aethelburg\.network)$",
+        allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|100\.\d+\.\d+\.\d+)(:\d+)?|https://[a-z0-9-]+\.[a-z0-9-]+\.ts\.net(:\d+)?|capacitor://localhost|ionic://localhost|https://(daily|feed)\.aethelburg\.network)$",
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-Daily-Token"],
@@ -349,6 +350,11 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         return {"status": "ok", "db_path": str(resolved_db)}
+
+    @app.get("/api/pulse")
+    def api_pulse(hours: int = Query(default=72, ge=6, le=168)) -> dict[str, Any]:
+        """Privacy-safe numeric state vector (no journal text, no habit titles) for Cascade-PM & Feed."""
+        return compute_state_pulse(db_path=resolved_db, window_hours=hours)
 
     @app.get("/api/today")
     def api_today(

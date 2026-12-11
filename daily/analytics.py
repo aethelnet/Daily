@@ -1141,3 +1141,146 @@ def export_tabpfn_features_csv(db_path: Path = DEFAULT_DB_PATH) -> str:
             row.append(1 if tag in d_tags else 0)
         writer.writerow(row)
     return buf.getvalue()
+
+
+_PULSE_AXIS_GROUPS: dict[str, tuple[str, ...]] = {
+    "mood": ("stimmung", "gem-t", "gemüt", "gemuet", "mood", "laune"),
+    "clarity": ("mental-fit", "mental_fit", "fokus", "focus", "clarity", "klarheit", "wach"),
+    "drive": ("antrieb", "energie", "energy", "drive", "kreativit-t", "kreativ", "offenheit"),
+    "stress": ("stress", "anspannung", "tension", "druck", "kraempfe", "krämpfe", "belastung"),
+}
+
+_PULSE_MODE_META: dict[str, dict[str, str]] = {
+    "deep": {
+        "label": "Deep",
+        "hint": "Hohe Klarheit & ruhiger Kopf — ideal für große Keystones & Tiefenarbeit.",
+    },
+    "steady": {
+        "label": "Steady",
+        "hint": "Ausgewogener Tageszustand — normaler Fokus-Trichter aktiv.",
+    },
+    "recovery": {
+        "label": "Recovery",
+        "hint": "Hohe Belastung oder niedrige Energie — lieber 1 kleiner Abschluss (≤2h) & ruhiger Feed.",
+    },
+    "neutral": {
+        "label": "Neutral",
+        "hint": "Noch kein aktueller Mood-Snapshot im Zeitfenster — Standard-Trichter aktiv.",
+    },
+}
+
+
+def _match_pulse_bucket(dim_id: str, dim_name: str = "") -> str | None:
+    hay = f"{dim_id} {dim_name}".lower()
+    for bucket, tokens in _PULSE_AXIS_GROUPS.items():
+        if any(tok in hay for tok in tokens):
+            return bucket
+    return None
+
+
+def compute_state_pulse(
+    db_path: Path = DEFAULT_DB_PATH,
+    *,
+    window_hours: int = 72,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """
+    Compute a privacy-preserving numeric state vector (ZERO journal notes, ZERO habit names)
+    for local Sovereign Personal OS consumers (Cascade-PM & Substrate Feed).
+    """
+    ref_now = now or datetime.now()
+    win_h = max(6, min(168, int(window_hours)))
+    days_back = max(2, (win_h // 24) + 2)
+    dims = list_state_dimensions(include_archived=True, db_path=db_path)
+    dim_by_id = {d["id"]: d for d in dims}
+    snaps = list_snapshots(days_back=days_back, db_path=db_path)
+
+    # Keep the freshest valid rating per dimension within [ref_now - win_h, ref_now + 1h]
+    latest_per_dim: dict[str, tuple[datetime, float]] = {}
+    freshest_ts: datetime | None = None
+
+    for sn in snaps:
+        if sn.get("deleted_at"):
+            continue
+        raw_ts = str(sn.get("occurred_at") or "").strip()
+        try:
+            ts = datetime.fromisoformat(raw_ts[:19])
+        except ValueError:
+            continue
+        age_h = (ref_now - ts).total_seconds() / 3600.0
+        if age_h < -1.0 or age_h > float(win_h):
+            continue
+        ratings = sn.get("ratings") or {}
+        scales = sn.get("scales") or {}
+        for dim_id, raw_val in ratings.items():
+            try:
+                val = float(raw_val)
+            except (TypeError, ValueError):
+                continue
+            scale_max = scales.get(dim_id)
+            if scale_max is None:
+                scale_max = (dim_by_id.get(dim_id) or {}).get("scale_max", 5)
+            try:
+                smax = max(2.0, float(scale_max))
+            except (TypeError, ValueError):
+                smax = 5.0
+            norm = max(0.0, min(1.0, (val - 1.0) / (smax - 1.0)))
+            prev = latest_per_dim.get(dim_id)
+            if prev is None or ts >= prev[0]:
+                latest_per_dim[dim_id] = (ts, norm)
+            if freshest_ts is None or ts > freshest_ts:
+                freshest_ts = ts
+
+    bucket_vals: dict[str, list[float]] = defaultdict(list)
+    for dim_id, (_ts, norm) in latest_per_dim.items():
+        d_meta = dim_by_id.get(dim_id) or {}
+        b = _match_pulse_bucket(dim_id, str(d_meta.get("name") or ""))
+        if b:
+            bucket_vals[b].append(norm)
+
+    def _avg(key: str) -> float | None:
+        vs = bucket_vals.get(key)
+        return round(sum(vs) / len(vs), 3) if vs else None
+
+    mood = _avg("mood")
+    clarity = _avg("clarity")
+    drive = _avg("drive")
+    stress = _avg("stress")
+
+    pos_vals = [v for v in (clarity, drive, mood) if v is not None]
+    energy = round(sum(pos_vals) / len(pos_vals), 3) if pos_vals else None
+
+    age_hours = round(max(0.0, (ref_now - freshest_ts).total_seconds() / 3600.0), 1) if freshest_ts else None
+    axes_sampled = len(latest_per_dim)
+
+    if axes_sampled == 0 or (energy is None and stress is None):
+        mode = "neutral"
+    elif (
+        (stress is not None and stress >= 0.68)
+        or (energy is not None and energy <= 0.36)
+        or (energy is not None and stress is not None and (energy - stress) <= -0.20)
+    ):
+        mode = "recovery"
+    elif energy is not None and energy >= 0.64 and (stress is None or stress <= 0.45):
+        mode = "deep"
+    else:
+        mode = "steady"
+
+    meta = _PULSE_MODE_META[mode]
+    return {
+        "ok": True,
+        "source": "daily",
+        "mode": mode,
+        "mode_label": meta["label"],
+        "mode_hint": meta["hint"],
+        "energy": energy,
+        "clarity": clarity,
+        "drive": drive,
+        "mood": mood,
+        "stress": stress,
+        "axes_sampled": axes_sampled,
+        "fresh": age_hours is not None and age_hours <= 24.0,
+        "age_hours": age_hours,
+        "last_snapshot_at": freshest_ts.isoformat(timespec="minutes") if freshest_ts else None,
+        "window_hours": win_h,
+    }

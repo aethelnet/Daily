@@ -1845,6 +1845,53 @@ class TestDailyCore(unittest.TestCase):
         # Nov 7 15:30 rolled out; only Nov 7 16:30 (+3) remains!
         self.assertEqual(cm["period_effective"], 3.0)
 
+    def test_state_pulse_modes_and_privacy(self) -> None:
+        from daily.analytics import compute_state_pulse
+
+        app = create_app(db_path=self.db, enable_nudge_loop=False)
+        client = TestClient(app)
+
+        # 1. Empty DB -> neutral
+        p0 = client.get("/api/pulse").json()
+        self.assertTrue(p0["ok"])
+        self.assertEqual(p0["mode"], "neutral")
+        self.assertEqual(p0["axes_sampled"], 0)
+
+        # 2. High clarity & drive + low stress -> deep; private note MUST never leak!
+        secret_note = "PRIVATE_SECRET_JOURNAL_TEXT_9981"
+        now_iso = datetime.now().replace(microsecond=0).isoformat()
+        client.post(
+            "/api/snapshots",
+            json={
+                "ratings": {"stimmung": 4, "mental-fit": 5, "antrieb": 5, "stress": 2},
+                "note": secret_note,
+                "occurred_at": now_iso,
+            },
+        )
+        r_deep = client.get("/api/pulse")
+        self.assertEqual(r_deep.status_code, 200)
+        self.assertNotIn(secret_note, r_deep.text)
+        pd = r_deep.json()
+        self.assertEqual(pd["mode"], "deep")
+        self.assertGreaterEqual(pd["energy"], 0.75)
+        self.assertAlmostEqual(pd["stress"], 0.25, places=2)
+        self.assertTrue(pd["fresh"])
+
+        # 3. High stress snapshot -> recovery
+        later_iso = (datetime.now() + timedelta(minutes=2)).replace(microsecond=0).isoformat()
+        client.post(
+            "/api/snapshots",
+            json={
+                "ratings": {"stress": 5, "anspannung": 4, "mental-fit": 2},
+                "note": "SEHR_STRESSIG_GEHEIM",
+                "occurred_at": later_iso,
+            },
+        )
+        pr = compute_state_pulse(db_path=self.db, now=datetime.now() + timedelta(minutes=5))
+        self.assertEqual(pr["mode"], "recovery")
+        self.assertGreaterEqual(pr["stress"], 0.75)
+        self.assertNotIn("SEHR_STRESSIG_GEHEIM", str(pr))
+
 
 if __name__ == "__main__":
     unittest.main()
