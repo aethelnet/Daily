@@ -43,6 +43,7 @@ from .db import (
     delete_task,
     get_settings,
     init_db,
+    list_acoustic_context,
     list_edges,
     list_events,
     list_habits,
@@ -50,6 +51,7 @@ from .db import (
     list_snapshots,
     list_state_dimensions,
     list_tasks,
+    log_acoustic_context,
     log_event,
     log_retro_batch,
     merge_habit,
@@ -94,6 +96,16 @@ def _resolve_static_dir() -> Path:
 
 
 STATIC_DIR = _resolve_static_dir()
+
+
+class AcousticContextCreate(BaseModel):
+    scene: str
+    window_minutes: int = 10
+    confidence: float = 0.7
+    ambient_load: float = 0.0
+    tier: str = "physics"
+    source: str = "odyssey"
+    occurred_at: str | None = None
 
 
 class HabitCreate(BaseModel):
@@ -355,6 +367,29 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
     def api_pulse(hours: int = Query(default=72, ge=6, le=168)) -> dict[str, Any]:
         """Privacy-safe numeric state vector (no journal text, no habit titles) for Cascade-PM & Feed."""
         return compute_state_pulse(db_path=resolved_db, window_hours=hours)
+
+    @app.post("/api/context/acoustic")
+    def api_post_acoustic_context(payload: AcousticContextCreate) -> dict[str, Any]:
+        """Silent background acoustic context block from local ODYSSEY hub (zero audio, zero speech)."""
+        try:
+            rec = log_acoustic_context(
+                scene=payload.scene,
+                window_minutes=payload.window_minutes,
+                confidence=payload.confidence,
+                ambient_load=payload.ambient_load,
+                tier=payload.tier,
+                source=payload.source,
+                occurred_at=payload.occurred_at,
+                db_path=resolved_db,
+            )
+            return {"ok": True, "item": rec}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/context/acoustic")
+    def api_get_acoustic_context(days: int = Query(default=14, ge=1, le=90)) -> dict[str, Any]:
+        items = list_acoustic_context(days_back=days, db_path=resolved_db)
+        return {"ok": True, "count": len(items), "items": items}
 
     @app.get("/api/today")
     def api_today(

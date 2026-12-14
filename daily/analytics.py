@@ -92,6 +92,7 @@ from .db import (
     DEFAULT_DB_PATH,
     PERIOD_ORDER,
     get_last_used_map,
+    list_acoustic_context,
     list_edges,
     list_events,
     list_habits,
@@ -1040,6 +1041,65 @@ def compute_analysis_board(days: int = 30, db_path: Path = DEFAULT_DB_PATH) -> d
             "effects": effects[:4],
         }
 
+    # 6. Silent Background Acoustic Context -> Mood/State Empirical Effects (zero habit clutter)
+    ac_rows = list_acoustic_context(days_back=days, db_path=db_path)
+    ac_labels = {
+        "street_traffic": "Strassenlaerm / Unruhe",
+        "cooking": "Kochen / Alltag",
+        "quiet": "Ruhige Umgebung",
+        "breathing": "Ruhiger Atem / Entlastung",
+        "water_rain": "Regen / Wasser",
+        "fan_hiss": "Luefter / Grundrauschen",
+        "odyssey_session": "ODYSSEY Klang-Session",
+    }
+    ac_by_day_scene: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    ac_load_by_day_acc: dict[str, list[float]] = defaultdict(list)
+    for r in ac_rows:
+        try:
+            d_str = datetime.fromisoformat(str(r["occurred_at"])[:19]).date().isoformat()
+        except ValueError:
+            continue
+        sc = str(r.get("scene") or "")
+        ac_by_day_scene[d_str][sc] += int(r.get("window_minutes") or 10)
+        ac_load_by_day_acc[d_str].append(float(r.get("ambient_load") or 0.0))
+
+    ac_load_by_day = {
+        d_str: round(sum(vs) / len(vs), 3)
+        for d_str, vs in ac_load_by_day_acc.items() if vs
+    }
+    acoustic_context_effects: list[dict[str, Any]] = []
+    rated_days = sorted(snap_means.keys())
+    for sc, sc_label in ac_labels.items():
+        for dim in dims:
+            did = dim["id"]
+            w_vals: list[float] = []
+            wo_vals: list[float] = []
+            for d_str in rated_days:
+                sv = snap_means.get(d_str, {}).get(did)
+                if sv is None:
+                    continue
+                if ac_by_day_scene.get(d_str, {}).get(sc, 0) >= 10:
+                    w_vals.append(sv)
+                else:
+                    wo_vals.append(sv)
+            if len(w_vals) >= 2 and len(wo_vals) >= 2:
+                avg_w = round(sum(w_vals) / len(w_vals), 2)
+                avg_wo = round(sum(wo_vals) / len(wo_vals), 2)
+                delta = round(avg_w - avg_wo, 2)
+                if abs(delta) >= 0.25:
+                    acoustic_context_effects.append({
+                        "scene": sc,
+                        "scene_label": sc_label,
+                        "target_id": f"state:{did}",
+                        "target_name": dim["name"],
+                        "avg_with": avg_w,
+                        "avg_without": avg_wo,
+                        "delta": delta,
+                        "days_with": len(w_vals),
+                        "days_without": len(wo_vals),
+                    })
+    acoustic_context_effects.sort(key=lambda e: abs(e["delta"]), reverse=True)
+
     return {
         "observed_days": len(observed_days),
         "ml_target_days": 14,
@@ -1050,6 +1110,8 @@ def compute_analysis_board(days: int = 30, db_path: Path = DEFAULT_DB_PATH) -> d
         "hypotheses": hypotheses_eval,
         "discovered": discovered,
         "habit_counterfactuals": habit_counterfactuals,
+        "acoustic_context_effects": acoustic_context_effects[:8],
+        "acoustic_load_by_day": ac_load_by_day,
     }
 
 
@@ -1266,6 +1328,29 @@ def compute_state_pulse(
     else:
         mode = "steady"
 
+    # Include silent recent 2-hour acoustic environment summary if ODYSSEY reported blocks
+    ac_recent = None
+    try:
+        ac_list = list_acoustic_context(days_back=1, db_path=db_path)
+        recent_2h = []
+        for r in ac_list:
+            try:
+                ts_a = datetime.fromisoformat(str(r["occurred_at"])[:19])
+            except ValueError:
+                continue
+            age_min = (ref_now - ts_a).total_seconds() / 60.0
+            if -5.0 <= age_min <= 120.0:
+                recent_2h.append(r)
+        if recent_2h:
+            last_r = recent_2h[-1]
+            ac_recent = {
+                "scene": last_r["scene"],
+                "ambient_load": round(sum(float(x.get("ambient_load") or 0.0) for x in recent_2h) / len(recent_2h), 3),
+                "minutes_2h": sum(int(x.get("window_minutes") or 10) for x in recent_2h),
+            }
+    except Exception:
+        ac_recent = None
+
     meta = _PULSE_MODE_META[mode]
     return {
         "ok": True,
@@ -1283,4 +1368,5 @@ def compute_state_pulse(
         "age_hours": age_hours,
         "last_snapshot_at": freshest_ts.isoformat(timespec="minutes") if freshest_ts else None,
         "window_hours": win_h,
+        "acoustic_recent": ac_recent,
     }

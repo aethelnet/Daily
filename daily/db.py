@@ -383,6 +383,20 @@ def init_db(db_path: Path = DEFAULT_DB_PATH) -> Path:
 
             CREATE INDEX IF NOT EXISTS idx_tasks_habit ON tasks(habit_id);
             CREATE INDEX IF NOT EXISTS idx_tasks_blocker ON tasks(blocked_by_task_id);
+
+            CREATE TABLE IF NOT EXISTS acoustic_context (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                occurred_at TEXT NOT NULL,
+                window_minutes INTEGER NOT NULL DEFAULT 10,
+                scene TEXT NOT NULL,
+                confidence REAL NOT NULL DEFAULT 0.0,
+                ambient_load REAL NOT NULL DEFAULT 0.0,
+                tier TEXT NOT NULL DEFAULT 'physics',
+                source TEXT NOT NULL DEFAULT 'odyssey',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_acoustic_context_occurred ON acoustic_context(occurred_at);
             """
         )
 
@@ -1896,3 +1910,77 @@ def delete_task(task_id: str, db_path: Path = DEFAULT_DB_PATH) -> None:
             "UPDATE tasks SET blocked_by_task_id = NULL, updated_at = ? WHERE blocked_by_task_id = ? AND deleted_at IS NULL",
             (ts, task_id),
         )
+
+
+VALID_ACOUSTIC_SCENES = frozenset({
+    "quiet",
+    "street_traffic",
+    "cooking",
+    "breathing",
+    "water_rain",
+    "fan_hiss",
+    "odyssey_session",
+})
+
+
+def log_acoustic_context(
+    *,
+    scene: str,
+    window_minutes: int = 10,
+    confidence: float = 0.7,
+    ambient_load: float = 0.0,
+    tier: str = "physics",
+    source: str = "odyssey",
+    occurred_at: str | None = None,
+    db_path: Path = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Store a privacy-safe coarse acoustic environment block (zero audio, zero speech)."""
+    sc = str(scene or "").strip().lower()
+    if sc not in VALID_ACOUSTIC_SCENES:
+        raise ValueError(f"Unsupported acoustic scene: {sc}")
+    win = max(1, min(120, int(window_minutes)))
+    conf = round(max(0.0, min(1.0, float(confidence))), 3)
+    load = round(max(0.0, min(1.0, float(ambient_load))), 3)
+    t_clean = str(tier or "physics").strip().lower()[:24]
+    src_clean = str(source or "odyssey").strip().lower()[:24]
+    ts_occ = str(occurred_at).strip() if occurred_at else now_iso()
+    ts_now = now_iso()
+    with get_conn(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO acoustic_context(occurred_at, window_minutes, scene, confidence, ambient_load, tier, source, created_at)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (ts_occ, win, sc, conf, load, t_clean, src_clean, ts_now),
+        )
+        row_id = int(cur.lastrowid)
+    return {
+        "id": row_id,
+        "occurred_at": ts_occ,
+        "window_minutes": win,
+        "scene": sc,
+        "confidence": conf,
+        "ambient_load": load,
+        "tier": t_clean,
+        "source": src_clean,
+        "created_at": ts_now,
+    }
+
+
+def list_acoustic_context(
+    *,
+    days_back: int = 30,
+    db_path: Path = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    cutoff = (datetime.now() - timedelta(days=max(1, int(days_back)))).isoformat(timespec="seconds")
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, occurred_at, window_minutes, scene, confidence, ambient_load, tier, source, created_at
+            FROM acoustic_context
+            WHERE occurred_at >= ?
+            ORDER BY occurred_at ASC
+            """,
+            (cutoff,),
+        ).fetchall()
+    return [dict(r) for r in rows]
