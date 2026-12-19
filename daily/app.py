@@ -1116,7 +1116,9 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
     @app.post("/api/tasks/{task_id}/reopen")
     def api_reopen_task(task_id: str) -> dict[str, Any]:
         try:
-            return reopen_task(task_id, db_path=resolved_db)
+            res = reopen_task(task_id, db_path=resolved_db)
+            invalidate_ml_caches()
+            return res
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
 

@@ -1885,12 +1885,23 @@ def complete_task(
 def reopen_task(task_id: str, db_path: Path = DEFAULT_DB_PATH) -> dict[str, Any]:
     ts = now_iso()
     with get_conn(db_path) as conn:
-        cur = conn.execute(
-            "UPDATE tasks SET done_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+        row = conn.execute(
+            "SELECT done_event_uuid FROM tasks WHERE id = ? AND deleted_at IS NULL",
+            (task_id,),
+        ).fetchone()
+        if not row:
+            raise KeyError(f"Task not found: {task_id}")
+        linked_uuid = row["done_event_uuid"]
+        if linked_uuid:
+            # Undo the event that checking this task created so uncheck -> re-check never double-counts!
+            conn.execute(
+                "UPDATE events SET deleted_at = ?, updated_at = ? WHERE client_uuid = ? AND deleted_at IS NULL",
+                (ts, ts, linked_uuid),
+            )
+        conn.execute(
+            "UPDATE tasks SET done_at = NULL, done_event_uuid = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
             (ts, task_id),
         )
-        if cur.rowcount == 0:
-            raise KeyError(f"Task not found: {task_id}")
         rows = conn.execute("SELECT * FROM tasks WHERE deleted_at IS NULL").fetchall()
         enriched = _enrich_tasks(rows, conn)
     return next(t for t in enriched if t["id"] == task_id)
