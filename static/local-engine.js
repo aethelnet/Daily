@@ -2653,8 +2653,18 @@
       const tid = decodeURIComponent(mTkReopen[1]);
       const tk = (db.tasks || []).find((x) => x.id === tid && !x.deleted_at);
       if (!tk) throw new Error("Zettel nicht gefunden");
+      const ts = nowIso();
+      if (tk.done_event_uuid) {
+        // Undo the event created when this task was checked so uncheck -> re-check never double-counts!
+        const ev = (db.events || []).find((x) => x.client_uuid === tk.done_event_uuid && !x.deleted_at);
+        if (ev) {
+          ev.deleted_at = ts;
+          ev.updated_at = ts;
+        }
+        tk.done_event_uuid = null;
+      }
       tk.done_at = null;
-      tk.updated_at = nowIso();
+      tk.updated_at = ts;
       saveDB(db);
       return enrichTasks(true).find((x) => x.id === tid);
     }

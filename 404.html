@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=123" />
+  <link rel="stylesheet" href="/static/style.css?v=124" />
 </head>
 <body>
   <header class="topbar">
@@ -167,8 +167,12 @@
             <h3><span data-i18n="day_log">Tages-Log</span> <span id="log-count" class="muted mono"></span></h3>
             <span id="log-filter-chip" class="chip hidden"></span>
           </div>
-          <div class="row-inline" style="gap:8px;">
-            <span class="muted mono sm-text log-hint-txt" data-i18n="day_log_hint">Klick auf Uhrzeit, Betrag oder Notiz zum Nachjustieren</span>
+          <div class="row-inline" style="gap:6px;flex-wrap:wrap;">
+            <div class="row-inline log-window-pills" id="log-window-pills" role="group" aria-label="Log-Zeitraum">
+              <button type="button" class="pill active" data-log-window="24">24h</button>
+              <button type="button" class="pill" data-log-window="168">7T</button>
+              <button type="button" class="pill" data-log-window="720">30T</button>
+            </div>
             <button type="button" class="btn ghost sm" id="btn-toggle-log-range" data-i18n="btn_log_range">Zeitraum</button>
           </div>
         </div>
@@ -181,16 +185,15 @@
             <button type="button" class="btn primary sm" id="btn-apply-log-range" data-i18n="btn_show">Anzeigen</button>
           </div>
           <div class="row-inline" style="gap:4px;">
-            <button type="button" class="pill" data-log-preset="3" data-i18n="preset_3d">3T</button>
+            <button type="button" class="pill" data-log-preset="1">24h</button>
             <button type="button" class="pill" data-log-preset="7" data-i18n="preset_7d">7T</button>
-            <button type="button" class="pill" data-log-preset="14" data-i18n="preset_14d">14T</button>
             <button type="button" class="pill" data-log-preset="30" data-i18n="preset_30d">30T</button>
           </div>
         </div>
         <div id="event-list" class="event-list"></div>
         <div class="log-footer">
-          <button type="button" class="btn ghost sm" id="btn-log-load-more" data-i18n="btn_log_older">+ 3 Tage davor</button>
-          <button type="button" class="btn ghost sm hidden" id="btn-log-reset" data-i18n="btn_log_only_day">Nur diesen Tag</button>
+          <button type="button" class="btn ghost sm hidden" id="btn-log-load-more" data-i18n="btn_log_older">30T anzeigen</button>
+          <button type="button" class="btn ghost sm hidden" id="btn-log-reset" data-i18n="btn_log_only_day">Letzte 24h</button>
         </div>
       </div>
     </section>
@@ -964,11 +967,11 @@
   </nav>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/i18n.js?v=123"></script>
-  <script src="/static/qr.js?v=123"></script>
-  <script src="/static/local-engine.js?v=123"></script>
-  <script src="/static/e2ee-sync.js?v=123"></script>
-  <script src="/static/graph-view.js?v=123"></script>
-  <script src="/static/app.js?v=123"></script>
+  <script src="/static/i18n.js?v=124"></script>
+  <script src="/static/qr.js?v=124"></script>
+  <script src="/static/local-engine.js?v=124"></script>
+  <script src="/static/e2ee-sync.js?v=124"></script>
+  <script src="/static/graph-view.js?v=124"></script>
+  <script src="/static/app.js?v=124"></script>
 </body>
 </html>

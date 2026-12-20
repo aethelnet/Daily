@@ -205,8 +205,12 @@ const state = {
   selectedMatrixHabitId: null,
   analysisBoard: null,
   analysisBoardPromise: null,
-  logRange: null, // null = single day (state.day); or { start: "YYYY-MM-DD", end: "YYYY-MM-DD" }
+  logRange: null, // null = rolling window or single day (state.day); or { start: "YYYY-MM-DD", end: "YYYY-MM-DD" }
   logRangeData: null,
+  logWindowHours: 24, // default: rolling last 24 hours when viewing today (24 | 168 | 720 | 0)
+  logWindowKey: null,
+  logWindowData: null,
+  logWindowSeq: 0,
   autoLogKey: null, // "YYYY-MM-DD..YYYY-MM-DD" cached 30d history when pinning or searching
   autoLogData: null,
   autoLogSeq: 0,
@@ -560,6 +564,8 @@ async function loadToday() {
     state.todayData = data;
     state.autoLogKey = null;
     state.autoLogData = null;
+    state.logWindowKey = null;
+    state.logWindowData = null;
     state.habits = data.habits;
     state.edges = data.active_edges || meta.edges || [];
     state.tasks = (tkRes && tkRes.tasks) || [];
@@ -575,6 +581,8 @@ async function loadToday() {
     if (!qcColorDirty) syncQuickCreateColor();
     if (state.logRange) {
       await loadLogRange(state.logRange.start, state.logRange.end);
+    } else if (state.logWindowHours > 0 && state.day === localDateISO(new Date())) {
+      await ensureRollingLogWindow(true);
     }
   } catch (err) {
     const cached = localStorage.getItem(`daily_today_cache_${state.day}`);
@@ -2456,8 +2464,42 @@ async function ensureAutoLogHistory() {
   } catch {}
 }
 
+function formatLocalCutoffIso(hoursBack) {
+  const dt = new Date(Date.now() - hoursBack * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}T${p(dt.getHours())}:${p(dt.getMinutes())}:${p(dt.getSeconds())}`;
+}
+
+function syncLogWindowPills() {
+  const todayIso = localDateISO(new Date());
+  const isCustom = !!state.logRange;
+  const activeH = (!isCustom && state.day === todayIso) ? (state.logWindowHours || 0) : 0;
+  $$("#log-window-pills [data-log-window]").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.logWindow) === activeH);
+  });
+}
+
+async function ensureRollingLogWindow(force = false) {
+  const todayIso = localDateISO(new Date());
+  if (state.logRange || !state.logWindowHours || state.day !== todayIso) return;
+  const daysBack = Math.max(1, Math.ceil(state.logWindowHours / 24));
+  const start = shiftDate(todayIso, -daysBack);
+  const end = todayIso;
+  const key = `${state.logWindowHours}h:${start}..${end}`;
+  if (!force && state.logWindowKey === key && state.logWindowData) return;
+  const seq = ++state.logWindowSeq;
+  try {
+    const res = await api(`/api/log?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
+    if (seq !== state.logWindowSeq || state.logRange || state.day !== localDateISO(new Date())) return;
+    state.logWindowKey = key;
+    state.logWindowData = res;
+    renderActiveLogTimeline();
+  } catch {}
+}
+
 function renderActiveLogTimeline(dayData = state.todayData) {
   if (!dayData) return;
+  syncLogWindowPills();
   if (state.logRange && state.logRangeData) {
     renderLogTimeline({
       events: state.logRangeData.events || [],
@@ -2469,6 +2511,31 @@ function renderActiveLogTimeline(dayData = state.todayData) {
       isAutoRange: false,
     });
     return;
+  }
+  const todayIso = localDateISO(new Date());
+  if (!needsAutoLogHistory() && state.logWindowHours > 0 && state.day === todayIso) {
+    const daysBack = Math.max(1, Math.ceil(state.logWindowHours / 24));
+    const start = shiftDate(todayIso, -daysBack);
+    const key = `${state.logWindowHours}h:${start}..${todayIso}`;
+    if (state.logWindowKey === key && state.logWindowData) {
+      const cutoff = formatLocalCutoffIso(state.logWindowHours);
+      const normAt = (s) => {
+        const x = String(s || "");
+        return x.length === 16 ? `${x}:00` : x.slice(0, 19);
+      };
+      renderLogTimeline({
+        events: (state.logWindowData.events || []).filter((ev) => normAt(ev.occurred_at) >= cutoff),
+        snapshots: (state.logWindowData.snapshots || []).filter((sn) => normAt(sn.occurred_at) >= cutoff),
+        state_dimensions: state.logWindowData.state_dimensions || state.stateDims || [],
+        habits: state.logWindowData.habits || dayData.habits || [],
+        rangeStart: start,
+        rangeEnd: todayIso,
+        isAutoRange: false,
+        windowLabel: state.logWindowHours === 24 ? "24h" : state.logWindowHours === 168 ? "7T" : "30T",
+      });
+      return;
+    }
+    ensureRollingLogWindow(false);
   }
   if (needsAutoLogHistory()) {
     const { start, end, key } = getAutoLogWindow();
@@ -2505,7 +2572,7 @@ function renderActiveLogTimeline(dayData = state.todayData) {
   });
 }
 
-function renderLogTimeline({ events, snapshots, state_dimensions, habits, singleDay, rangeStart, rangeEnd, isAutoRange = false }) {
+function renderLogTimeline({ events, snapshots, state_dimensions, habits, singleDay, rangeStart, rangeEnd, isAutoRange = false, windowLabel = "" }) {
   const dimsById = {};
   (state_dimensions || state.stateDims || []).forEach((d) => { dimsById[d.id] = d; });
   const habitsById = {};
@@ -2582,7 +2649,9 @@ function renderLogTimeline({ events, snapshots, state_dimensions, habits, single
   }
 
   const isMulti = !!(rangeStart && rangeEnd && rangeStart !== rangeEnd);
-  $("#log-count").textContent = isMulti
+  $("#log-count").textContent = windowLabel
+    ? `(${timeline.length} · ${windowLabel})`
+    : isMulti
     ? `(${timeline.length} · ${fmtShortDay(rangeStart)}–${fmtShortDay(rangeEnd)})`
     : `(${timeline.length}${hasFilter ? `/${rawTimeline.length}` : ""})`;
 
@@ -2591,7 +2660,7 @@ function renderLogTimeline({ events, snapshots, state_dimensions, habits, single
   const toggleBtn = $("#btn-toggle-log-range");
   if (toggleBtn) toggleBtn.classList.toggle("active", !!state.logRange);
   const moreBtn = $("#btn-log-load-more");
-  if (moreBtn) moreBtn.textContent = t(isAutoRange ? "btn_log_older_30" : "btn_log_older");
+  if (moreBtn) moreBtn.classList.toggle("hidden", Boolean(windowLabel) || state.logWindowHours >= 720);
 
   const evList = $("#event-list");
   if (!timeline.length) {
@@ -6264,10 +6333,30 @@ async function loadAnalysis() {
 function bindEvents() {
   $$("[data-tab]").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
 
-  $("#btn-prev-day").addEventListener("click", () => { state.day = shiftDate(state.day, -1); resetLogRange(false); loadToday(); });
-  $("#btn-next-day").addEventListener("click", () => { state.day = shiftDate(state.day, +1); resetLogRange(false); loadToday(); });
-  $("#btn-go-today").addEventListener("click", () => { state.day = localDateISO(new Date()); resetLogRange(false); loadToday(); });
-  $("#day-picker").addEventListener("change", (e) => { if (e.target.value) { state.day = e.target.value; resetLogRange(false); loadToday(); } });
+  $("#btn-prev-day").addEventListener("click", () => { state.day = shiftDate(state.day, -1); state.logWindowHours = 0; resetLogRange(false); loadToday(); });
+  $("#btn-next-day").addEventListener("click", () => { state.day = shiftDate(state.day, +1); state.logWindowHours = state.day === localDateISO(new Date()) ? 24 : 0; resetLogRange(false); loadToday(); });
+  $("#btn-go-today").addEventListener("click", () => { state.day = localDateISO(new Date()); state.logWindowHours = 24; resetLogRange(false); loadToday(); });
+  $("#day-picker").addEventListener("change", (e) => { if (e.target.value) { state.day = e.target.value; state.logWindowHours = state.day === localDateISO(new Date()) ? 24 : 0; resetLogRange(false); loadToday(); } });
+
+  // Quick always-visible rolling window pills: 24h (default), 7T, 30T
+  const winPills = $("#log-window-pills");
+  if (winPills) {
+    winPills.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-log-window]");
+      if (!btn) return;
+      const hrs = Number(btn.dataset.logWindow) || 24;
+      state.day = localDateISO(new Date());
+      state.logWindowHours = hrs;
+      state.logRange = null;
+      state.logRangeData = null;
+      state.logWindowKey = null;
+      state.logWindowData = null;
+      const bar = $("#log-range-bar");
+      if (bar) bar.classList.add("hidden");
+      syncLogWindowPills();
+      ensureRollingLogWindow(true);
+    });
+  }
 
   // Multi-day log history & custom date-range jump
   $("#btn-log-load-more").addEventListener("click", () => {
@@ -8252,7 +8341,15 @@ function bindEvents() {
   });
   window.addEventListener("offline", updateSyncPill);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) autoBackgroundSync(false);
+    if (!document.hidden) {
+      // If tab stayed open across midnight on today's view, roll forward automatically so logs stay live!
+      const realToday = localDateISO(new Date());
+      if (state.logWindowHours > 0 && state.day !== realToday) {
+        state.day = realToday;
+        loadToday();
+      }
+      autoBackgroundSync(false);
+    }
   });
   $("#habit-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -9308,6 +9405,8 @@ function bindEvents() {
       }
       const compBtn = e.target.closest("[data-tk-complete]");
       if (compBtn) {
+        if (compBtn.disabled) return;
+        compBtn.disabled = true;
         const tid = compBtn.dataset.tkComplete;
         try {
           const res = await api(`/api/tasks/${encodeURIComponent(tid)}/complete`, {
@@ -9324,6 +9423,7 @@ function bindEvents() {
           }
           await loadToday();
         } catch (err) {
+          compBtn.disabled = false;
           toast(t("err_prefix", { msg: err.message }));
         }
         return;
@@ -9382,11 +9482,14 @@ function bindEvents() {
       }
       const reopenBtn = e.target.closest("[data-tk-reopen]");
       if (reopenBtn) {
+        if (reopenBtn.disabled) return;
+        reopenBtn.disabled = true;
         const tid = reopenBtn.dataset.tkReopen;
         try {
           await api(`/api/tasks/${encodeURIComponent(tid)}/reopen`, { method: "POST" });
           await loadToday();
         } catch (err) {
+          reopenBtn.disabled = false;
           toast(t("err_prefix", { msg: err.message }));
         }
         return;
