@@ -9,6 +9,7 @@ cp ../static/i18n.js www/static/i18n.js
 cp ../static/qr.js www/static/qr.js
 cp ../static/local-engine.js www/static/local-engine.js
 cp ../static/e2ee-sync.js www/static/e2ee-sync.js
+cp ../static/graph-view.js www/static/graph-view.js
 cp ../static/app.js www/static/app.js
 cp ../static/icon.svg www/icon.svg
 cp ../static/apple-touch-icon.png www/apple-touch-icon.png

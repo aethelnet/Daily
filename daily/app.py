@@ -341,7 +341,9 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
             return await call_next(request)
         client_host = request.client.host if request.client else "127.0.0.1"
         if client_host in {"127.0.0.1", "::1", "localhost", "testclient"}:
-            return await call_next(request)
+            resp = await call_next(request)
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
 
         now_ts = time.monotonic()
         recent_fails = [t for t in auth_fail_log[client_host] if now_ts - t < 300.0]
@@ -357,7 +359,9 @@ def create_app(db_path: Path | None = None, enable_nudge_loop: bool = True) -> F
                 status_code=401,
                 content={"detail": "Sync-Token erforderlich — bitte per Koppel-Link oder QR-Code verbinden."},
             )
-        return await call_next(request)
+        resp = await call_next(request)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:

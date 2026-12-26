@@ -136,6 +136,8 @@ function habitTargetKeys(h) {
 const state = {
   tab: "today",
   day: localDateISO(new Date()),
+  lastKnownToday: localDateISO(new Date()),
+  loadTodaySeq: 0,
   todayData: null,
   habits: [],
   archivedHabits: [],
@@ -448,6 +450,7 @@ async function api(url, opts = {}) {
   const tok = getSyncToken();
   if (tok) headers["X-Daily-Token"] = tok;
   const res = await fetch(fullUrl, {
+    cache: "no-store",
     ...opts,
     headers,
   });
@@ -547,7 +550,25 @@ function loadPatterns(force = false) {
   return p;
 }
 
+function syncClockDayRollover() {
+  const realToday = localDateISO(new Date());
+  if (realToday === state.lastKnownToday) return false;
+  const wasOnToday = state.day === state.lastKnownToday || state.logWindowHours > 0;
+  state.lastKnownToday = realToday;
+  if (wasOnToday && state.day !== realToday) {
+    state.day = realToday;
+    state.logWindowKey = null;
+    state.logWindowData = null;
+    state.autoLogKey = null;
+    state.autoLogData = null;
+    return true;
+  }
+  return false;
+}
+
 async function loadToday() {
+  syncClockDayRollover();
+  const seq = ++state.loadTodaySeq;
   $("#day-picker").value = state.day;
   const lbl = $("#day-title-label");
   if (lbl) lbl.textContent = formatDayHeadline(state.day);
@@ -559,8 +580,9 @@ async function loadToday() {
     const [data, meta, tkRes] = await Promise.all([
       api(`/api/today?day=${encodeURIComponent(state.day)}`),
       api("/api/habits"),
-      api("/api/tasks").catch(() => ({ tasks: [] })),
+      api("/api/tasks").catch(() => ({ tasks: state.tasks || [] })),
     ]);
+    if (seq !== state.loadTodaySeq) return;
     state.todayData = data;
     state.autoLogKey = null;
     state.autoLogData = null;
@@ -585,6 +607,7 @@ async function loadToday() {
       await ensureRollingLogWindow(true);
     }
   } catch (err) {
+    if (seq !== state.loadTodaySeq) return;
     const cached = localStorage.getItem(`daily_today_cache_${state.day}`);
     if (cached) {
       const data = JSON.parse(cached);
@@ -2865,6 +2888,7 @@ function refreshActiveSessionBadges() {
 }
 
 async function quickTap(habitId) {
+  syncClockDayRollover();
   const isToday = state.day === localDateISO(new Date());
   const occurred_at = isToday
     ? `${state.day}T${localTimeHHMM(new Date())}:00`
@@ -8342,15 +8366,21 @@ function bindEvents() {
   window.addEventListener("offline", updateSyncPill);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
-      // If tab stayed open across midnight on today's view, roll forward automatically so logs stay live!
-      const realToday = localDateISO(new Date());
-      if (state.logWindowHours > 0 && state.day !== realToday) {
-        state.day = realToday;
+      if (syncClockDayRollover() && state.tab === "today") {
         loadToday();
       }
       autoBackgroundSync(false);
     }
   });
+  window.addEventListener("focus", () => {
+    if (syncClockDayRollover() && state.tab === "today") loadToday();
+  });
+  window.addEventListener("pageshow", () => {
+    if (syncClockDayRollover() && state.tab === "today") loadToday();
+  });
+  setInterval(() => {
+    if (syncClockDayRollover() && state.tab === "today") loadToday();
+  }, 60 * 1000);
   $("#habit-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const id = $("#hf-id").value;
@@ -9408,12 +9438,22 @@ function bindEvents() {
         if (compBtn.disabled) return;
         compBtn.disabled = true;
         const tid = compBtn.dataset.tkComplete;
+        syncClockDayRollover();
+        const occurred_at = `${state.day}T${localTimeHHMM(new Date())}:00`;
         try {
           const res = await api(`/api/tasks/${encodeURIComponent(tid)}/complete`, {
             method: "POST",
-            body: JSON.stringify({ log_habit: true }),
+            body: JSON.stringify({ log_habit: true, occurred_at }),
           });
           const tk = res.task || {};
+          if (tk.id) {
+            state.tasks = (state.tasks || []).map((x) => (x.id === tk.id ? tk : x));
+          }
+          state.analysisBoard = null;
+          state.logWindowKey = null;
+          state.logWindowData = null;
+          state.autoLogKey = null;
+          state.autoLogData = null;
           const unlockedNames = (res.unlocked || []).map((x) => x.title).join(", ");
           const unlockSuffix = unlockedNames ? t("tk_unlocked_suffix", { names: unlockedNames }) : "";
           if (res.event && tk.habit_name) {
@@ -9485,8 +9525,17 @@ function bindEvents() {
         if (reopenBtn.disabled) return;
         reopenBtn.disabled = true;
         const tid = reopenBtn.dataset.tkReopen;
+        syncClockDayRollover();
         try {
-          await api(`/api/tasks/${encodeURIComponent(tid)}/reopen`, { method: "POST" });
+          const updatedTk = await api(`/api/tasks/${encodeURIComponent(tid)}/reopen`, { method: "POST" });
+          if (updatedTk && updatedTk.id) {
+            state.tasks = (state.tasks || []).map((x) => (x.id === updatedTk.id ? updatedTk : x));
+          }
+          state.analysisBoard = null;
+          state.logWindowKey = null;
+          state.logWindowData = null;
+          state.autoLogKey = null;
+          state.autoLogData = null;
           await loadToday();
         } catch (err) {
           reopenBtn.disabled = false;
